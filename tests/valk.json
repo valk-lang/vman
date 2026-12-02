@@ -5,7 +5,7 @@
             "src": "../"
         },
         "cli": {
-            "src": "../vendor/github-zikue-valk-cli/0.4.1"
+            "src": "../vendor/github-0xlorenz-valk-cli/0.4.1"
         }
     }
 }

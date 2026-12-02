@@ -4,6 +4,6 @@ vp
 vpkg
 dists
 vendor/*
-!vendor/github-zikue-valk-cli
-!vendor/github-zikue-valk-cli/**
+!vendor/github-0xlorenz-valk-cli
+!vendor/github-0xlorenz-valk-cli/**
 debug
