@@ -71,6 +71,20 @@ fn build_app() cli.App {
         return 0
     })
 
+    let new_cmd = cli.Command.new("new", "Create a new project from a template")
+    new_cmd.description = "Creates {directory}, writes valk.json and starting code from a template (default: hello). Use --template to pick another such as http-server, cli or package."
+    new_cmd.argument("directory", "Directory to create the new project in", true)
+    new_cmd.option("template", "t", "Template to use (hello, cli, http-server, package)", "hello")
+    new_cmd.flag("force", "f", "Write over files that are already there")
+    new_cmd.on_run(fn(ctx: cli.Context) i32 !cli.Error {
+        let tpl = ctx.has("template") ? ctx.value("template") : "hello"
+        cmd_template_write(tpl, ctx.arg("directory"), ctx.flag("force"))
+        return 0
+    })
+    new_cmd.complete_option("template", fn(words: Array[String]) Array[String] {
+        return template_names()
+    })
+
     let init = cli.Command.new("init", "Write a valk.json for this project")
     init.option("name", "n", "Set the package name in valk.json")
     init.option("use", "", "Set the valk compiler version in valk.json")
@@ -212,6 +226,7 @@ fn build_app() cli.App {
     app.root.command(remove)
     app.root.command(outdated)
     app.root.command(versions)
+    app.root.command(new_cmd)
     app.root.command(init)
     app.root.command(template)
     app.root.command(global_command)

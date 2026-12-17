@@ -6,3 +6,7 @@ fn main(args: Array[String]) {
 fn greeting(name: String) String {
     return "Hello, " + name + "!"
 }
+
+test "greets by name" {
+    assert(greeting("Valk") == "Hello, Valk!")
+}

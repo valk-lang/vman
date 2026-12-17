@@ -37,6 +37,7 @@ Commands:
   remove       Remove a package from this project
   outdated     Check which project dependencies have newer versions
   versions     List the versions of a package, and the valk versions they need
+  new          Create a new project from a template
   init         Write a valk.json for this project
   template     Write starting code into this project
   global       Install the programs a package offers, for your user
@@ -64,7 +65,9 @@ vman clean -h
 ### Common workflows
 
 ```sh
-vman init --name my_pkg --min 0.8.10   # create or update valk.json
+vman new my_app                        # create ./my_app with valk.json and starter code
+vman new my_api -t http-server         # scaffold an HTTP server project
+vman init --name my_pkg --min 0.11.0   # create or update valk.json
 vman install --frozen                  # reproducible CI install without modifying valk.json
 vman outdated                          # check for newer in-mask and latest releases (--json for scripts)
 vman clean all                         # clean unused vendor packages, cache and cloned repos

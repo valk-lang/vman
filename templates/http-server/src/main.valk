@@ -11,7 +11,7 @@ fn build_router() http.Router[fn(http.Request, Map[String])(http.Response)] {
 }
 
 fn home(req: http.Request, params: Map[String]) http.Response {
-    return http.Response.json_of(Map[String]{ "service" => "{{name}}", "status" => "ok" })
+    return http.Response.json_of(Map{ "service" => "{{name}}", "status" => "ok" })
 }
 
 fn hello(req: http.Request, params: Map[String]) http.Response {

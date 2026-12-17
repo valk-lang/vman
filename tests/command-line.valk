@@ -152,6 +152,36 @@ test "Templates: the command reads a name, a directory and a force flag" {
     // The shells offer the templates that exist
     let offered = app.complete(.{ "vman", "template", "" })
     assert(offered.contains("hello") && offered.contains("http-server"))
+
+    // `vman new` defaults to the `hello` template and completes `--template`
+    let created = app.parse(.{ "vman", "new", "my-app" }) ! { assert(false) return }
+    assert(created.command.name == "new")
+    assert(created.arg("directory") == "my-app")
+    assert(created.value("template") == "hello")
+    assert(!created.flag("force"))
+
+    let api = app.parse(.{ "vman", "new", "my-api", "-t", "http-server", "--force" }) ! { assert(false) return }
+    assert(api.arg("directory") == "my-api")
+    assert(api.value("template") == "http-server")
+    assert(api.flag("force"))
+
+    let new_tpls = app.complete(.{ "vman", "new", "my-app", "--template", "" })
+    assert(new_tpls.contains("hello") && new_tpls.contains("http-server") && new_tpls.contains("package"))
+}
+
+synctest "New: scaffolds a runnable project with valk.json and .gitignore" {
+    let debug_dir = fs.add((fs.cwd() !? "."), "debug")
+    if !fs.is_dir(debug_dir) : fs.create_dir(debug_dir) ! { assert(false) return }
+    let proj_dir = fs.add(debug_dir, "new-proj-test")
+    fs.delete_all(proj_dir) _
+    defer fs.delete_all(proj_dir) _
+
+    vman.cmd_template_write("hello", proj_dir, false)
+    assert(fs.exists(fs.add(proj_dir, "valk.json")))
+    assert(fs.exists(fs.add(proj_dir, ".gitignore")))
+    let main_src = fs.read(fs.add(fs.add(proj_dir, "src"), "main.valk")) !? ""
+    assert(main_src.contains("fn greeting(name: String)"))
+    assert(main_src.contains("test \"greets by name\""))
 }
 
 synctest "Templates: a directory of your own is read like the built-in ones" {
