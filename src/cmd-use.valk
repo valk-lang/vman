@@ -73,7 +73,22 @@ fn link_version(version: Version) {
     }
     #end
 
+    // Point ~/.vman/current to the active version directory (for tools/debug, lib, etc.)
+    let ver_dir = version_dir(version).rtrim(div())
+    link_current_dir(current_link(), ver_dir)
+
     // Message
     if use_color() : println("# Link '" + link.ansi.blue() + "' to '" + to.ansi.blue() + "'")
     else : println("# Link '" + link + "' to '" + to + "'")
+}
+
+fn link_current_dir(link: String, target_dir: String) {
+    #if OS == "win"
+    fs.delete_dir(link) _
+    fs.delete_file(link) _
+    fs.symlink(link, target_dir, true) _
+    #else
+    fs.delete_file(link) _
+    fs.symlink(link, target_dir, true) ! warn("Failed to update current link: " + link)
+    #end
 }

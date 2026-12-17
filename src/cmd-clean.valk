@@ -101,4 +101,9 @@ fn remove_current_link() {
     #end
     // unlink removes the symlink itself, even when its target is gone (dangling)
     fs.delete_file(link) ! warn("Failed to remove link: " + link)
+    let cur = current_link()
+    #if OS == "win"
+    fs.delete_dir(cur) _
+    #end
+    fs.delete_file(cur) _
 }

@@ -184,6 +184,31 @@ synctest "New: scaffolds a runnable project with valk.json and .gitignore" {
     assert(main_src.contains("test \"greets by name\""))
 }
 
+synctest "Use: link_current_dir creates and updates the current version symlink" {
+    #if OS != "win"
+    let debug_dir = fs.add((fs.cwd() !? "."), "debug")
+    if !fs.is_dir(debug_dir) : fs.create_dir(debug_dir) ! { assert(false) return }
+    let root = fs.add(debug_dir, "current-link-test")
+    fs.delete_all(root) _
+    fs.create_dir(root) ! { assert(false) return }
+    defer fs.delete_all(root) _
+
+    let v1 = fs.add(root, "0.11.1")
+    let v2 = fs.add(root, "0.11.2")
+    fs.create_dir(v1) ! { assert(false) return }
+    fs.create_dir(v2) ! { assert(false) return }
+    fs.write(fs.add(v1, "marker"), "v1") ! { assert(false) return }
+    fs.write(fs.add(v2, "marker"), "v2") ! { assert(false) return }
+
+    let cur = fs.add(root, "current")
+    vman.link_current_dir(cur, v1)
+    assert((fs.read(fs.add(cur, "marker")) !? "") == "v1")
+
+    vman.link_current_dir(cur, v2)
+    assert((fs.read(fs.add(cur, "marker")) !? "") == "v2")
+    #end
+}
+
 synctest "Templates: a directory of your own is read like the built-in ones" {
     let debug_dir = fs.add((fs.cwd() !? "."), "debug")
     if !fs.is_dir(debug_dir) : fs.create_dir(debug_dir) ! { assert(false) return }

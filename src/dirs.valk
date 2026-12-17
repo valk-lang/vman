@@ -25,6 +25,10 @@ fn bin_dir() String {
     return dir + div()
 }
 
+fn current_link() String {
+    return vman_dir() + "current"
+}
+
 fn vman_dir() String {
     let home = fs.home_dir() !? "~"
     let dir = home + div() + ".vman"
