@@ -47,6 +47,19 @@ test "CLI: the command line is read into commands and arguments" {
     assert(outdated.command.name == "outdated")
     assert(outdated.flag("json"))
 
+    // search accepts optional query, --limit/-n and --json
+    let search_bare = app.parse(.{ "vman", "search" }) ! { assert(false) return }
+    assert(search_bare.command.name == "search")
+    assert(!search_bare.has_arg("query"))
+    assert(search_bare.value("limit") == "20")
+    assert(!search_bare.flag("json"))
+
+    let search_q = app.parse(.{ "vman", "search", "postgres", "-n", "5", "--json" }) ! { assert(false) return }
+    assert(search_q.command.name == "search")
+    assert(search_q.arg("query") == "postgres")
+    assert(search_q.value("limit") == "5")
+    assert(search_q.flag("json"))
+
     // init accepts --name, --use and --min
     let init = app.parse(.{ "vman", "init", "--name", "demo", "--use", "0.8.10", "--min", "0.8.0" }) ! { assert(false) return }
     assert(init.command.name == "init")
@@ -411,4 +424,33 @@ synctest "Global: what an installed package is read back as" {
     // The name a package is installed under drops the prefix a repository carries
     assert(vman.global_alias(vman.Source.new("github.com/user/valk-tool")) == "tool")
     assert(vman.global_alias(vman.Source.new("github.com/user/my-tool")) == "my_tool")
+}
+
+test "Search: encodes query URLs and parses/formats vpkg.dev responses" {
+    assert(vman.url_encode_query("hello world") == "hello+world")
+    assert(vman.url_encode_query("0xlorenz/valk-sql") == "0xlorenz%2Fvalk-sql")
+    assert(vman.vpkg_search_url("", 20) == "https://vpkg.dev/api/search?limit=20")
+    assert(vman.vpkg_search_url("sql db", 10) == "https://vpkg.dev/api/search?q=sql+db&limit=10")
+
+    let sample = "{\"query\":\"sql\",\"total\":2,\"packages\":[{\"repo\":\"github.com/0xlorenz/valk-sql\",\"vendor\":\"0xlorenz\",\"name\":\"valk-sql\",\"description\":\"SQL for Valk\",\"version\":\"0.5.1\",\"valk_min\":\"0.9.1\",\"url\":\"https://vpkg.dev/pkg/github.com/0xlorenz/valk-sql\"},{\"repo\":\"github.com/valk-lang/draft\",\"vendor\":\"valk-lang\",\"name\":\"draft\",\"description\":\"\",\"version\":null,\"valk_min\":null,\"url\":\"https://vpkg.dev/pkg/github.com/valk-lang/draft\"}]}"
+    let results = vman.parse_search_results(sample) ! { assert(false) return }
+    assert(results.length == 2)
+    let first = results.get(0) ! { assert(false) return }
+    assert(first.repo == "github.com/0xlorenz/valk-sql")
+    assert((first.version ?? "") == "0.5.1")
+    assert((first.valk_min ?? "") == "0.9.1")
+    let second = results.get(1) ! { assert(false) return }
+    assert(!isset(second.version))
+    assert(!isset(second.valk_min))
+
+    let formatted = vman.format_search_results("sql", results, false)
+    assert(formatted.contains("# 2 packages matching \"sql\" (vpkg.dev)"))
+    assert(formatted.contains("github.com/0xlorenz/valk-sql"))
+    assert(formatted.contains("0.5.1"))
+    assert(formatted.contains("valk >= 0.9.1"))
+    assert(formatted.contains("SQL for Valk"))
+    assert(formatted.contains("vman install <package>"))
+
+    let empty = vman.format_search_results("nope", Array[vman.SearchResult]{}, false)
+    assert(empty.contains("No packages found matching \"nope\""))
 }

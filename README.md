@@ -35,6 +35,7 @@ Commands:
   install      Install the packages of this project, or add one
   update       Update the packages to the newest versions they allow
   remove       Remove a package from this project
+  search       Search packages on vpkg.dev
   outdated     Check which project dependencies have newer versions
   versions     List the versions of a package, and the valk versions they need
   new          Create a new project from a template
@@ -67,6 +68,7 @@ vman clean -h
 ```sh
 vman new my_app                        # create ./my_app with valk.json and starter code
 vman new my_api -t http-server         # scaffold an HTTP server project
+vman search postgres                   # search packages on vpkg.dev (--json for scripts)
 vman init --name my_pkg --min 0.11.0   # create or update valk.json
 vman install --frozen                  # reproducible CI install without modifying valk.json
 vman outdated                          # check for newer in-mask and latest releases (--json for scripts)

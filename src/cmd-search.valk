@@ -1,0 +1,123 @@
+
+use valk.http
+use valk.json
+
+class SearchResult {
+    repo: String
+    vendor: String
+    name: String
+    description: String
+    version: ?String
+    valk_min: ?String
+    url: String
+}
+
+fn url_encode_query(s: String) String {
+    let bb = ByteBuffer.new(s.bytes)
+    let hex = "0123456789ABCDEF"
+    each s as ch {
+        let is_safe = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.' || ch == '~'
+        if is_safe {
+            bb.write_byte(ch)
+        } else if ch == ' ' {
+            bb.write_byte('+')
+        } else {
+            bb.write_byte('%')
+            bb.write_byte(hex.get((ch >> 4) & 0xF))
+            bb.write_byte(hex.get(ch & 0xF))
+        }
+    }
+    return bb.to_string()
+}
+
+fn vpkg_search_url(query: String, limit: uint) String {
+    let q = url_encode_query(query.trim())
+    if q.is_empty() : return "https://vpkg.dev/api/search?limit=%limit"
+    return "https://vpkg.dev/api/search?q=%q&limit=%limit"
+}
+
+fn parse_search_results(body: String) Array[SearchResult] !ApiError {
+    let data = json.decode(body) ! throw .err
+    let pkgs = data.get("packages").array
+    let res = Array[SearchResult]{}
+    each pkgs as item {
+        let repo = item.get("repo").string
+        if repo.is_empty() : continue
+        let ver_val = item.get("version")
+        let min_val = item.get("valk_min")
+        res.append(SearchResult {
+            repo: repo
+            vendor: item.get("vendor").string
+            name: item.get("name").string
+            description: item.get("description").string
+            version: ver_val.is_null ? null : ver_val.string
+            valk_min: min_val.is_null ? null : min_val.string
+            url: item.get("url").string
+        })
+    }
+    return res
+}
+
+fn format_search_results(query: String, results: Array[SearchResult], color: bool) String {
+    let q = query.trim()
+    if results.length == 0 {
+        if q.is_empty() : return "# No packages found on vpkg.dev\n"
+        return "# No packages found matching \"%q\" on vpkg.dev\n"
+    }
+
+    let lines = Array[String]{}
+    let count_word = results.length == 1 ? "package" : "packages"
+    if q.is_empty() {
+        lines.append("# Latest %{results.length} %count_word on vpkg.dev")
+    } else {
+        lines.append("# %{results.length} %count_word matching \"%q\" (vpkg.dev)")
+    }
+
+    let repo_w: uint = 0
+    let ver_w: uint = 0
+    each results as item {
+        if item.repo.bytes > repo_w : repo_w = item.repo.bytes
+        let v = item.version ?? "-"
+        if v.bytes > ver_w : ver_w = v.bytes
+    }
+
+    each results as item {
+        let v = item.version ?? "-"
+        let repo_col = color ? item.repo.ansi.cyan() : item.repo
+        let ver_col = (color && isset(item.version)) ? v.ansi.green() : v
+        let line = "  " + repo_col + pad_to(item.repo, repo_w + 2) + ver_col
+        let min = item.valk_min
+        if isset(min) && !min.is_empty() {
+            let badge = "valk >= " + min
+            line += pad_to(v, ver_w + 2) + (color ? badge.ansi.yellow() : badge)
+        }
+        lines.append(line)
+        if !item.description.is_empty() {
+            lines.append("    " + item.description)
+        }
+    }
+
+    lines.append("")
+    lines.append("# Install with: vman install <package>")
+    return lines.join("\n") + "\n"
+}
+
+fn cmd_package_search(query: String, limit: uint, as_json: bool) {
+    if limit < 1 : limit = 1
+    if limit > 100 : limit = 100
+
+    let url = vpkg_search_url(query, limit)
+    let resp = http.request("GET", url) ! error("Failed to reach vpkg.dev", "Check your internet connection or browse https://vpkg.dev")
+    if resp.status != 200 {
+        error("vpkg.dev returned HTTP status %{resp.status}", "Try again later or browse https://vpkg.dev")
+    }
+
+    if as_json {
+        let parsed = json.decode(resp.body) ! error("Invalid JSON response from vpkg.dev")
+        println(parsed.encode(true))
+        return
+    }
+
+    let results = parse_search_results(resp.body) ! error("Invalid response from vpkg.dev")
+    print(format_search_results(query, results, use_color()))
+}

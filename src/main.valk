@@ -64,6 +64,21 @@ fn build_app() cli.App {
         return project_package_names()
     })
 
+    let search = cli.Command.new("search", "Search packages on vpkg.dev")
+    search.description = "Searches the vpkg.dev package index by name, vendor or description. Leave out the query to list the latest packages."
+    search.argument("query", "Keywords to search for; left out, lists the latest packages", false)
+    search.option("limit", "n", "Maximum number of results to show (1-100)", "20")
+    search.flag("json", "", "Print search results as JSON")
+    search.on_run(fn(ctx: cli.Context) i32 !cli.Error {
+        let query = ctx.has_arg("query") ? ctx.arg("query") : ""
+        let limit_str = ctx.has("limit") ? ctx.value("limit") : "20"
+        let limit = limit_str.to_uint() ! {
+            error("Invalid --limit value: '%limit_str'", "Use a number between 1 and 100")
+        }
+        cmd_package_search(query, limit, ctx.flag("json"))
+        return 0
+    })
+
     let outdated = cli.Command.new("outdated", "Check which project dependencies have newer versions")
     outdated.flag("json", "", "Print the outdated dependencies as JSON")
     outdated.on_run(fn(ctx: cli.Context) i32 !cli.Error {
@@ -224,6 +239,7 @@ fn build_app() cli.App {
     app.root.command(install)
     app.root.command(update)
     app.root.command(remove)
+    app.root.command(search)
     app.root.command(outdated)
     app.root.command(versions)
     app.root.command(new_cmd)
