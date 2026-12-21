@@ -73,11 +73,11 @@ fn read_into(template: Template, path: String, content: String) {
 fn templates_in_dir(dir: String) Array[Template] {
     let result = Array[Template]{}
     if !fs.is_dir(dir) : return result
-    each fs.files_in(dir, false, false, true, true) !? .{} as name {
+    each fs.files_in(dir, false, false, true, true) ! .{} as name {
         if name.starts_with(".") : continue
         let template = Template { name: name, description: "", custom: true }
         let template_dir = fs.add(dir, name)
-        each fs.files_in(template_dir, true, true, false, true) !? .{} as file {
+        each fs.files_in(template_dir, true, true, false, true) ! .{} as file {
             let content = fs.read(fs.add(template_dir, file)) ! continue
             read_into(template, file.replace("\\", "/"), content)
         }
@@ -90,7 +90,7 @@ fn templates_in_dir(dir: String) Array[Template] {
 }
 
 fn template_in(by_name: Map[Template], name: String) Template {
-    let found = by_name.get(name) !? null
+    let found = by_name.get(name) ! null
     if isset(found) : return found
     let created = Template { name: name, description: "" }
     by_name.set(name, created)
@@ -105,7 +105,7 @@ fn template_files() Map[String] {
 // `valk-` prefix a package repository usually carries
 fn project_name_of(dir: String) String {
     let path = dir
-    if path == "." || path == "" : path = fs.cwd() !? "project"
+    if path == "." || path == "" : path = fs.cwd() ! "project"
     let name = fs.basename(path).lower()
     name = name.ltrim("valk-")
     let cleaned = ByteBuffer.new(name.bytes)
@@ -144,7 +144,7 @@ fn pad_to(name: String, width: uint) String {
 // Writes a built-in template into the user's templates directory, where it can be edited
 // and where it then replaces the built-in one
 fn cmd_template_export(name: String, force: bool) {
-    let template = Template.get(name) ?! {
+    let template = Template.get(name) ?? {
         println("# Unknown template: " + name)
         cmd_template_list()
         exit(1)
@@ -176,7 +176,7 @@ fn cmd_template_export(name: String, force: bool) {
 }
 
 fn cmd_template_write(name: String, dir: ?String, force: bool) {
-    let template = Template.get(name) ?! {
+    let template = Template.get(name) ?? {
         println("# Unknown template: " + name)
         cmd_template_list()
         exit(1)
@@ -198,7 +198,7 @@ fn cmd_template_write(name: String, dir: ?String, force: bool) {
 
     // The directory the files went into is the project: its valk.json is the one that gets
     // the config and the packages, not the one of the directory vman was started in
-    let started_in = fs.cwd() !? "."
+    let started_in = fs.cwd() ! "."
     if target != "." : fs.chdir(target) ! error("Failed to enter directory: " + target)
 
     // The project needs a valk.json before a dependency can be added to it
@@ -274,7 +274,7 @@ fn prepare_target_dir(target: String, force: bool) {
 // vman's own work, and a hidden entry is a repository's or an editor's, not the project's.
 fn entries_in_the_way(dir: String) Array[String] {
     let result = Array[String]{}
-    each fs.files_in(dir, false, true, true, true) !? .{} as name {
+    each fs.files_in(dir, false, true, true, true) ! .{} as name {
         if name.starts_with(".") : continue
         if name == "valk.json" || name == "vendor" : continue
         result.append(name)

@@ -35,8 +35,8 @@ fn parse_release_versions(data: json.Value) ReleaseVersions {
 
 fn get_versions() Versions {
     let path = versions_json_path()
-    let data = fs.read(path) !? "{}"
-    let conf = json.decode(data) !? json.new_object()
+    let data = fs.read(path) ! "{}"
+    let conf = json.decode(data) ! json.new_object()
 
     let release = parse_release_versions(conf)
     let vman_latest = release.vman_latest

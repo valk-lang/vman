@@ -35,7 +35,7 @@ fn fetch_versions_cached() json.Value !ApiError {
     let body = req.get("body").string
     let now = time.unix_ms()
     if now - when < 5 * 60 * 1000 && !body.is_empty() {
-        let data = json.decode(body) !? null
+        let data = json.decode(body) ! null
         if isset(data) : return data
     }
 

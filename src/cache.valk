@@ -16,9 +16,9 @@ class Cache {
         let path = SELF.path()
         if !fs.exists(path) : fs.write(path, "{}") _
         let str = fs.read(path) ! error("Failed to read cache file: " + path)
-        let data = json.decode(str) !? <{
+        let data = json.decode(str) ! {
             warn("Invalid json in cache")
-            return json.new_object()
+            <- json.new_object()
         }
         let result = Cache{
             data: data

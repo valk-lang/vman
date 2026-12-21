@@ -127,14 +127,14 @@ test "Templates: every template is loadable and describes itself" {
     // Listed in a fixed order, so the list does not shuffle between runs
     assert(names.join(",") == names.sorted().join(","))
 
-    let package = vman.Template.get("package") ?! { assert(false) return }
+    let package = vman.Template.get("package") ?? { assert(false) return }
     assert(package.files.has("tests/valk.json"))
     // The name of the project replaces the placeholder, in paths as well as in content
     let rendered = package.rendered_files("greet")
-    let tests_config = rendered.get("tests/valk.json") !? ""
+    let tests_config = rendered.get("tests/valk.json") ! ""
     assert(tests_config.contains("\"greet\""))
     assert(!tests_config.contains("{{name}}"))
-    let readme = rendered.get("README.md") !? ""
+    let readme = rendered.get("README.md") ! ""
     assert(readme.starts_with("# greet"))
 
     assert(!isset(vman.Template.get("does-not-exist")))
@@ -183,7 +183,7 @@ test "Templates: the command reads a name, a directory and a force flag" {
 }
 
 synctest "New: scaffolds a runnable project with valk.json and .gitignore" {
-    let debug_dir = fs.add((fs.cwd() !? "."), "debug")
+    let debug_dir = fs.add((fs.cwd() ! "."), "debug")
     if !fs.is_dir(debug_dir) : fs.create_dir(debug_dir) ! { assert(false) return }
     let proj_dir = fs.add(debug_dir, "new-proj-test")
     fs.delete_all(proj_dir) _
@@ -192,14 +192,14 @@ synctest "New: scaffolds a runnable project with valk.json and .gitignore" {
     vman.cmd_template_write("hello", proj_dir, false)
     assert(fs.exists(fs.add(proj_dir, "valk.json")))
     assert(fs.exists(fs.add(proj_dir, ".gitignore")))
-    let main_src = fs.read(fs.add(fs.add(proj_dir, "src"), "main.valk")) !? ""
+    let main_src = fs.read(fs.add(fs.add(proj_dir, "src"), "main.valk")) ! ""
     assert(main_src.contains("fn greeting(name: String)"))
     assert(main_src.contains("test \"greets by name\""))
 }
 
 synctest "Use: link_current_dir creates and updates the current version symlink" {
     #if OS != "win"
-    let debug_dir = fs.add((fs.cwd() !? "."), "debug")
+    let debug_dir = fs.add((fs.cwd() ! "."), "debug")
     if !fs.is_dir(debug_dir) : fs.create_dir(debug_dir) ! { assert(false) return }
     let root = fs.add(debug_dir, "current-link-test")
     fs.delete_all(root) _
@@ -215,15 +215,15 @@ synctest "Use: link_current_dir creates and updates the current version symlink"
 
     let cur = fs.add(root, "current")
     vman.link_current_dir(cur, v1)
-    assert((fs.read(fs.add(cur, "marker")) !? "") == "v1")
+    assert((fs.read(fs.add(cur, "marker")) ! "") == "v1")
 
     vman.link_current_dir(cur, v2)
-    assert((fs.read(fs.add(cur, "marker")) !? "") == "v2")
+    assert((fs.read(fs.add(cur, "marker")) ! "") == "v2")
     #end
 }
 
 synctest "Templates: a directory of your own is read like the built-in ones" {
-    let debug_dir = fs.add((fs.cwd() !? "."), "debug")
+    let debug_dir = fs.add((fs.cwd() ! "."), "debug")
     if !fs.is_dir(debug_dir) : fs.create_dir(debug_dir) ! { assert(false) return }
     let dir = fs.add(debug_dir, "templates-test")
     fs.delete_all(dir) _
@@ -259,7 +259,7 @@ synctest "Templates: a directory of your own is read like the built-in ones" {
 }
 
 synctest "Templates: the directory a template is written into" {
-    let debug_dir = fs.add((fs.cwd() !? "."), "debug")
+    let debug_dir = fs.add((fs.cwd() ! "."), "debug")
     if !fs.is_dir(debug_dir) : fs.create_dir(debug_dir) ! { assert(false) return }
     let dir = fs.add(debug_dir, "template-target-test")
     fs.delete_all(dir) _
@@ -289,15 +289,15 @@ synctest "Templates: the directory a template is written into" {
 }
 
 synctest "Templates: without a directory, a busy one gets a directory of its own" {
-    let debug_dir = fs.add((fs.cwd() !? "."), "debug")
+    let debug_dir = fs.add((fs.cwd() ! "."), "debug")
     if !fs.is_dir(debug_dir) : fs.create_dir(debug_dir) ! { assert(false) return }
     let dir = fs.add(debug_dir, "template-default-dir-test")
     fs.delete_all(dir) _
     fs.create_dir(dir) ! { assert(false) return }
     defer fs.delete_all(dir) _
 
-    let template = vman.Template.get("hello") ?! { assert(false) return }
-    let started_in = fs.cwd() !? "."
+    let template = vman.Template.get("hello") ?? { assert(false) return }
+    let started_in = fs.cwd() ! "."
     fs.chdir(dir) ! { assert(false) return }
     defer fs.chdir(started_in) _
 
@@ -319,7 +319,7 @@ synctest "Templates: without a directory, a busy one gets a directory of its own
 }
 
 test "Builds: what a package says it offers" {
-    let debug_dir = fs.add((fs.cwd() !? "."), "debug")
+    let debug_dir = fs.add((fs.cwd() ! "."), "debug")
     if !fs.is_dir(debug_dir) : fs.create_dir(debug_dir) ! { assert(false) return }
     let dir = fs.add(debug_dir, "build-config-test")
     fs.delete_all(dir) _
@@ -354,7 +354,7 @@ test "Builds: what a package says it offers" {
 }
 
 synctest "Global: a program is built and linked" {
-    let debug_dir = fs.add((fs.cwd() !? "."), "debug")
+    let debug_dir = fs.add((fs.cwd() ! "."), "debug")
     if !fs.is_dir(debug_dir) : fs.create_dir(debug_dir) ! { assert(false) return }
     let root = fs.add(debug_dir, "global-install-test")
     fs.delete_all(root) _
@@ -389,7 +389,7 @@ synctest "Global: a program is built and linked" {
 }
 
 synctest "Global: what an installed package is read back as" {
-    let debug_dir = fs.add((fs.cwd() !? "."), "debug")
+    let debug_dir = fs.add((fs.cwd() ! "."), "debug")
     if !fs.is_dir(debug_dir) : fs.create_dir(debug_dir) ! { assert(false) return }
     let dir = fs.add(debug_dir, "global-read-test")
     fs.delete_all(dir) _

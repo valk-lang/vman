@@ -259,7 +259,7 @@ fn build_app() cli.App {
 // The valk versions that are installed, newest first
 fn installed_version_names() Array[String] {
     let names = Array[String]{}
-    let dirs = fs.files_in(versions_dir(), false, false, true) !? .{}
+    let dirs = fs.files_in(versions_dir(), false, false, true) ! .{}
     each dirs as dir {
         let name = fs.basename(dir)
         Version.new(name) ! continue

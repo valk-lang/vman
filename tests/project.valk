@@ -16,7 +16,7 @@ test "Project: validates package aliases" {
 }
 
 synctest "Project: persists dependency configuration" {
-    let debug_dir = fs.add((fs.cwd() !? "."), "debug")
+    let debug_dir = fs.add((fs.cwd() ! "."), "debug")
     if !fs.is_dir(debug_dir) : fs.create_dir(debug_dir) ! {
         assert(false)
         return
@@ -63,7 +63,7 @@ synctest "Project: persists dependency configuration" {
     assert(!dependency.has("installed"))
     assert(!dependency.has("update"))
 
-    let written: json.Value = json.decode(fs.read(config_path) !? "") !? json.new_object()
+    let written: json.Value = json.decode(fs.read(config_path) ! "") ! json.new_object()
     assert(written.get("dependencies").get("example").get("current").string == "1.2.3")
     assert(written.get("dependencies").get("example").get("current_hash").string == "0123456789abcdef0123456789abcdef01234567")
 
@@ -86,7 +86,7 @@ synctest "Project: persists dependency configuration" {
 }
 
 synctest "Project: supplies the default mask for pinned dependencies" {
-    let debug_dir = fs.add((fs.cwd() !? "."), "debug")
+    let debug_dir = fs.add((fs.cwd() ! "."), "debug")
     if !fs.is_dir(debug_dir) : fs.create_dir(debug_dir) ! {
         assert(false)
         return
@@ -139,14 +139,14 @@ fn write_config(dir: String, content: String) {
 }
 
 fn dependency_src(config_path: String, name: String) String {
-    let conf: json.Value = json.decode(fs.read(config_path) !? "") !? json.new_object()
+    let conf: json.Value = json.decode(fs.read(config_path) ! "") ! json.new_object()
     return conf.get("dependencies").get(name).get("src").string
 }
 
 synctest "Project: points a package at the copy of its dependency in vendor" {
-    let root = make_dirs((fs.cwd() !? "."), .{ "debug", "hoist-test" })
+    let root = make_dirs((fs.cwd() ! "."), .{ "debug", "hoist-test" })
     fs.delete_all(root) _
-    let vendor = make_dirs((fs.cwd() !? "."), .{ "debug", "hoist-test", "vendor" })
+    let vendor = make_dirs((fs.cwd() ! "."), .{ "debug", "hoist-test", "vendor" })
 
     // A package that depends on another package, as it arrives from its repository
     let pkg_dir = make_dirs(vendor, .{ "github-0xlorenz-example", "1.0.0" })
@@ -174,7 +174,7 @@ synctest "Project: points a package at the copy of its dependency in vendor" {
     assert(fs.is_dir(fs.add(pkg_dir, src)))
 
     // The pinned version is gone, so nothing points at the copy that is no longer used
-    let conf: json.Value = json.decode(fs.read(fs.add(pkg_dir, "valk.json")) !? "") !? json.new_object()
+    let conf: json.Value = json.decode(fs.read(fs.add(pkg_dir, "valk.json")) ! "") ! json.new_object()
     assert(!conf.get("dependencies").get("dep").has("current"))
 
     // A second pass leaves it alone
@@ -185,9 +185,9 @@ synctest "Project: points a package at the copy of its dependency in vendor" {
 }
 
 synctest "Project: a version that does not fit the mask is not reused" {
-    let root = make_dirs((fs.cwd() !? "."), .{ "debug", "hoist-mask-test" })
+    let root = make_dirs((fs.cwd() ! "."), .{ "debug", "hoist-mask-test" })
     fs.delete_all(root) _
-    let vendor = make_dirs((fs.cwd() !? "."), .{ "debug", "hoist-mask-test", "vendor" })
+    let vendor = make_dirs((fs.cwd() ! "."), .{ "debug", "hoist-mask-test", "vendor" })
 
     let pkg_dir = make_dirs(vendor, .{ "github-0xlorenz-example", "1.0.0" })
     write_config(pkg_dir, "{\"name\":\"example\",\"dependencies\":{\"dep\":{\"src\":\"github.com/0xlorenz/dep\",\"version\":\"2.x.x\"}}}")
@@ -208,7 +208,7 @@ synctest "Project: a version that does not fit the mask is not reused" {
 }
 
 test "Project: a warning when the valk in use is older than the project's" {
-    let message = vman.active_valk_warning("0.7.7", must_version("0.7.6")) ?! { assert(false) return }
+    let message = vman.active_valk_warning("0.7.7", must_version("0.7.6")) ?? { assert(false) return }
     assert(message.contains("uses valk 0.7.7") && message.contains("valk 0.7.6 is active") && message.contains("vman use"))
     assert(!isset(vman.active_valk_warning("0.7.7", must_version("0.7.7"))))
     assert(!isset(vman.active_valk_warning("0.7.6", must_version("0.7.7"))))
@@ -218,15 +218,15 @@ test "Project: a warning when the valk in use is older than the project's" {
 }
 
 synctest "Project: init creates and updates valk.json with flags" {
-    let root = make_dirs((fs.cwd() !? "."), .{ "debug", "init-test" })
+    let root = make_dirs((fs.cwd() ! "."), .{ "debug", "init-test" })
     fs.delete_all(root) _
-    make_dirs((fs.cwd() !? "."), .{ "debug", "init-test" })
+    make_dirs((fs.cwd() ! "."), .{ "debug", "init-test" })
     defer fs.delete_all(root) _
 
     let path = fs.add(root, "valk.json")
     vman.init_config_at(path, "my_pkg", "v0.8.10", "0.8.0", must_version("0.8.1"), false)
 
-    let conf: json.Value = json.decode(fs.read(path) !? "") !? json.new_object()
+    let conf: json.Value = json.decode(fs.read(path) ! "") ! json.new_object()
     assert(conf.get("name").string == "my_pkg")
     assert(conf.get("use").string == "0.8.10")
     assert(conf.get("require").get("valk").get("min").string == "0.8.0")
@@ -236,7 +236,7 @@ synctest "Project: init creates and updates valk.json with flags" {
     fs.write(path, conf.encode(true)) ! assert(false)
     vman.init_config_at(path, null, null, "0.8.5", must_version("0.8.10"), false)
 
-    let updated: json.Value = json.decode(fs.read(path) !? "") !? json.new_object()
+    let updated: json.Value = json.decode(fs.read(path) ! "") ! json.new_object()
     assert(updated.get("name").string == "my_pkg")
     assert(updated.get("use").string == "0.8.10")
     assert(updated.get("require").get("valk").get("min").string == "0.8.5")
@@ -245,17 +245,17 @@ synctest "Project: init creates and updates valk.json with flags" {
     // Without explicit --use, falls back to active valk version
     let path2 = fs.add(root, "valk2.json")
     vman.init_config_at(path2, null, null, null, must_version("0.8.10"), false)
-    let conf2: json.Value = json.decode(fs.read(path2) !? "") !? json.new_object()
+    let conf2: json.Value = json.decode(fs.read(path2) ! "") ! json.new_object()
     assert(conf2.get("use").string == "0.8.10")
     assert(!conf2.has("name"))
     assert(!conf2.has("require"))
 }
 
 test "Project: validates frozen dependencies" {
-    let valid = json.decode("{\"dependencies\":{\"cli\":{\"src\":\"github.com/0xlorenz/valk-cli\",\"version\":\"0.3.x\",\"current\":\"0.3.1\",\"current_hash\":\"abc123\"},\"local\":{\"src\":\"../local\"}}}") !? json.new_object()
+    let valid = json.decode("{\"dependencies\":{\"cli\":{\"src\":\"github.com/0xlorenz/valk-cli\",\"version\":\"0.3.x\",\"current\":\"0.3.1\",\"current_hash\":\"abc123\"},\"local\":{\"src\":\"../local\"}}}") ! json.new_object()
     assert(vman.validate_frozen_dependencies(valid).length == 0)
 
-    let broken = json.decode("{\"dependencies\":{\"unpinned\":{\"src\":\"github.com/a/b\",\"version\":\"1.x\"},\"bad_ver\":{\"src\":\"github.com/a/c\",\"current\":\"nope\",\"current_hash\":\"abc\",\"version\":\"bad\"},\"no_src\":{}}}") !? json.new_object()
+    let broken = json.decode("{\"dependencies\":{\"unpinned\":{\"src\":\"github.com/a/b\",\"version\":\"1.x\"},\"bad_ver\":{\"src\":\"github.com/a/c\",\"current\":\"nope\",\"current_hash\":\"abc\",\"version\":\"bad\"},\"no_src\":{}}}") ! json.new_object()
     let problems = vman.validate_frozen_dependencies(broken)
     assert(problems.length == 5)
     assert(problems.join("\n").contains("unpinned"))
@@ -264,9 +264,9 @@ test "Project: validates frozen dependencies" {
 }
 
 synctest "Project: frozen install does not modify valk.json" {
-    let root = make_dirs((fs.cwd() !? "."), .{ "debug", "frozen-install-test" })
+    let root = make_dirs((fs.cwd() ! "."), .{ "debug", "frozen-install-test" })
     fs.delete_all(root) _
-    let vendor = make_dirs((fs.cwd() !? "."), .{ "debug", "frozen-install-test", "vendor" })
+    let vendor = make_dirs((fs.cwd() ! "."), .{ "debug", "frozen-install-test", "vendor" })
     defer fs.delete_all(root) _
 
     make_dirs(vendor, .{ "github-valk-lang-pkg-example", "1.2.3" })
@@ -274,7 +274,7 @@ synctest "Project: frozen install does not modify valk.json" {
     let config_path = fs.add(root, "valk.json")
     fs.write(config_path, raw) ! assert(false)
 
-    let conf: json.Value = json.decode(raw) !? json.new_object()
+    let conf: json.Value = json.decode(raw) ! json.new_object()
     let project = vman.Project {
         dir: root
         vendor_dir: vendor
@@ -284,13 +284,13 @@ synctest "Project: frozen install does not modify valk.json" {
     project.install_packages(0, false, true)
 
     // Frozen install must leave valk.json byte-for-byte untouched
-    assert((fs.read(config_path) !? "") == raw)
+    assert((fs.read(config_path) ! "") == raw)
 }
 
 synctest "Project: clean_vendor preserves hoisted transitive dependencies and removes unused ones" {
-    let root = make_dirs((fs.cwd() !? "."), .{ "debug", "clean-vendor-test" })
+    let root = make_dirs((fs.cwd() ! "."), .{ "debug", "clean-vendor-test" })
     fs.delete_all(root) _
-    let vendor = make_dirs((fs.cwd() !? "."), .{ "debug", "clean-vendor-test", "vendor" })
+    let vendor = make_dirs((fs.cwd() ! "."), .{ "debug", "clean-vendor-test", "vendor" })
     defer fs.delete_all(root) _
 
     // Root depends on pkg-a 1.0.0; pkg-a depends on hoisted dep 0.1.4; dep depends on hoisted leaf 0.2.0 (and cycle back to pkg-a)
@@ -309,7 +309,7 @@ synctest "Project: clean_vendor preserves hoisted transitive dependencies and re
     let orphan = make_dirs(vendor, .{ "github-0xlorenz-orphan", "1.0.0" })
     write_config(orphan, "{\"name\":\"orphan\"}")
 
-    let config: json.Value = json.decode("{\"dependencies\":{\"pkg_a\":{\"src\":\"github.com/0xlorenz/pkg-a\",\"current\":\"1.0.0\",\"current_hash\":\"abc\"}}}") !? json.new_object()
+    let config: json.Value = json.decode("{\"dependencies\":{\"pkg_a\":{\"src\":\"github.com/0xlorenz/pkg-a\",\"current\":\"1.0.0\",\"current_hash\":\"abc\"}}}") ! json.new_object()
     let project = vman.Project {
         dir: root
         vendor_dir: vendor

@@ -1,5 +1,5 @@
 fn main(args: Array[String]) {
-    let name = args.get(1) !? "world"
+    let name = args.get(1) ! "world"
     println(greeting(name))
 }
 

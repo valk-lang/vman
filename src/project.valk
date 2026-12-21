@@ -29,7 +29,7 @@ class Project {
         let config_path = SELF.get_config_path()
         if !fs.exists(config_path) : error("No 'valk.json' found in " + dir, "Run 'vman init' to create one")
 
-        let str = fs.read(config_path) !? "{}"
+        let str = fs.read(config_path) ! "{}"
         let data = json.decode(str) ! error("Invalid json syntax in '%config_path'")
 
         return SELF {
@@ -51,7 +51,7 @@ class Project {
 
     // A project that asks for a newer valk than the one in use gets a hint to switch
     fn warn_active_valk() {
-        let message = active_valk_warning(this.config.get("use").string, current_used_version()) ?! return
+        let message = active_valk_warning(this.config.get("use").string, current_used_version()) ?? return
         warn(message)
     }
 
@@ -271,7 +271,7 @@ class Project {
                     let current = dep.get("current").string
                     let hash = dep.get("current_hash").string
                     if frozen && !current.is_empty() && !hash.is_empty() {
-                        installed = Version.new(current) !? null
+                        installed = Version.new(current) ! null
                     }
                     let pkg = resolve_dep_pkg(this, src, installed, hash, mask)
                     if !pkg.installed() {
@@ -300,9 +300,9 @@ class Project {
     // The versions of every package that is installed in this project's vendor directory
     fn installed_package_dirs() Array[String] {
         let dirs = Array[String]{}
-        let packages = fs.files_in(this.vendor_dir, false, false, true) !? .{}
+        let packages = fs.files_in(this.vendor_dir, false, false, true) ! .{}
         each packages as package_dir {
-            let versions = fs.files_in(package_dir, false, false, true) !? .{}
+            let versions = fs.files_in(package_dir, false, false, true) ! .{}
             each versions as version_dir {
                 dirs.append(version_dir)
             }
@@ -317,7 +317,7 @@ class Project {
         let pkg_dir = fs.add(this.vendor_dir, assoc)
         if !fs.is_dir(pkg_dir) : return null
         let found: ?Version = null
-        each (fs.files_in(pkg_dir, false, false, true) !? .{}) as version_dir {
+        each (fs.files_in(pkg_dir, false, false, true) ! .{}) as version_dir {
             let name = fs.basename(version_dir)
             let version = Version.new(name) ! continue
             if !m.is_compat(version) : continue
@@ -379,7 +379,7 @@ class Project {
 
         each pkg_dirs as pkg_dir {
             let pkg_name = fs.basename(pkg_dir)
-            let used = used_map.get(pkg_name) !? Array[Version]{}
+            let used = used_map.get(pkg_name) ! Array[Version]{}
 
             // No dependency uses this package -> delete the whole directory
             if used.length == 0 {
@@ -415,7 +415,7 @@ fn record_vendor_version(used: Map[Array[Version]], visited: Map[bool], queue: A
     let id = assoc + "/" + ver.name
     if visited.has(id) : return
     visited.set(id, true)
-    let list = used.get(assoc) !? Array[Version]{}
+    let list = used.get(assoc) ! Array[Version]{}
     if !list.contains(ver) : list.append(ver)
     used.set(assoc, list)
     queue.append(fs.add(fs.add(vendor_dir, assoc), ver.name))
@@ -518,7 +518,7 @@ fn remove_empty_dirs(dir: String, protected: Array[String]) {
     each subdirs as sub {
         if protected.contains(sub) : continue
         remove_empty_dirs(sub, protected)
-        if fs.is_dir(sub) && (fs.files_in(sub) !? Array[String]{}).length == 0 {
+        if fs.is_dir(sub) && (fs.files_in(sub) ! Array[String]{}).length == 0 {
             fs.delete_dir(sub) _
         }
     }

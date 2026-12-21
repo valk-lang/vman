@@ -20,7 +20,7 @@ fn clean_cache() {
         removed++
     }
     let dir = downloads_dir()
-    let files = fs.files_in(dir, false) !? Array[String]{}
+    let files = fs.files_in(dir, false) ! Array[String]{}
     removed += files.length
     fs.delete_all(dir) ! error("Failed to delete: " + dir)
     fs.create_dir(dir) ! error("Failed to recreate downloads directory: " + dir)
@@ -30,7 +30,7 @@ fn clean_cache() {
 
 fn clean_repos() {
     let repos_dir = cache_repo_dir()
-    let repos = fs.files_in(repos_dir, false, false, true) !? Array[String]{}
+    let repos = fs.files_in(repos_dir, false, false, true) ! Array[String]{}
     let count = repos.length
     fs.delete_all(repos_dir) ! error("Failed to delete: " + repos_dir)
     fs.create_dir(repos_dir) ! error("Failed to recreate repos directory: " + repos_dir)

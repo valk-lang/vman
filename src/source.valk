@@ -137,7 +137,7 @@ fn is_valid_source_name(name: String) bool {
     let project = name.range("github.com/".length, name.length - "github.com/".length)
     let split = project.split("/")
     if split.length != 2 : return false
-    let user = split.get(0) !? ""
-    let repo = split.get(1) !? ""
+    let user = split.get(0) ! ""
+    let repo = split.get(1) ! ""
     return is_valid_source_component(user) && is_valid_source_component(repo)
 }

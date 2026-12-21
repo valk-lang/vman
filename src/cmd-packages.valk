@@ -71,7 +71,7 @@ fn cmd_package_update() {
     each after.keys() as key {
         let dep = after.get(key) ! continue
         let now = dep.get("current").string
-        let was = before.get(key) !? ""
+        let was = before.get(key) ! ""
         if now.is_empty() || now == was : continue
         println("# Updated %key: " + (was.is_empty() ? "new" : was) + " -> " + now)
         changed++

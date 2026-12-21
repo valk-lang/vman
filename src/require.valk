@@ -32,7 +32,7 @@ class ValkRequire {
         let res = SELF {}
         let min = req.get("min").string
         if !min.is_empty() {
-            let v = Version.new(min) !? null
+            let v = Version.new(min) ! null
             if !isset(v) : warn("Invalid 'require.valk.min' version: " + min)
             res.min = v
         }
@@ -61,11 +61,11 @@ fn package_config_at(repo_dir: String, hash: String) ?json.Value {
     let cmd = "git -C " + shell_quote(repo_dir) + " show " + shell_quote(hash + ":valk.json")
     let code, output = core.exec(cmd)
     if code != 0 : return null
-    return json.decode(output) !? null
+    return json.decode(output) ! null
 }
 
 fn require_at(repo_dir: String, hash: String) ValkRequire {
-    let conf = package_config_at(repo_dir, hash) ?! return ValkRequire{}
+    let conf = package_config_at(repo_dir, hash) ?? return ValkRequire{}
     return ValkRequire.from_config(conf)
 }
 

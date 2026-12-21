@@ -15,7 +15,7 @@ fn home(req: http.Request, params: Map[String]) http.Response {
 }
 
 fn hello(req: http.Request, params: Map[String]) http.Response {
-    return http.Response.text("Hello " + (params.get("name") !? "world") + "!")
+    return http.Response.text("Hello " + (params.get("name") ! "world") + "!")
 }
 
 fn handler(req: http.Request) http.Response {

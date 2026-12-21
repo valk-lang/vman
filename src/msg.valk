@@ -61,7 +61,7 @@ fn is_tty(fd: i32) bool {
 }
 
 fn color_enabled(fd: i32) bool {
-    let no_color = core.getenv("NO_COLOR") !? ""
+    let no_color = core.getenv("NO_COLOR") ! ""
     if !no_color.is_empty() || !ansi.supported() : return false
     return is_tty(fd)
 }

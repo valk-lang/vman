@@ -4,7 +4,7 @@ use valk.json
 @ignore_access
 
 fn require_from(text: String) vman.ValkRequire {
-    let conf: json.Value = json.decode(text) !? json.new_object()
+    let conf: json.Value = json.decode(text) ! json.new_object()
     return vman.ValkRequire.from_config(conf)
 }
 
@@ -46,7 +46,7 @@ fn requirements() Map[vman.ValkRequire] {
 }
 
 fn require_lookup(v: vman.Version) vman.ValkRequire {
-    return requirements().get(v.name) !? vman.ValkRequire {}
+    return requirements().get(v.name) ! vman.ValkRequire {}
 }
 
 fn select(mask: ?String, valk: ?String) ?vman.Version {
@@ -57,7 +57,7 @@ fn select(mask: ?String, valk: ?String) ?vman.Version {
     if isset(mask) : m = must_mask(mask)
     let v: ?vman.Version = null
     if isset(valk) : v = must_version(valk)
-    return vman.select_version(versions, m, v, require_lookup) !? null
+    return vman.select_version(versions, m, v, require_lookup) ! null
 }
 
 test "Require: selects the highest version the project valk supports" {

@@ -34,9 +34,9 @@ class Mask {
         }
         if !contains_x && split.length != 3 : throw .invalid
 
-        let p1 = split.get(0) !? "x"
-        let p2 = split.get(1) !? "x"
-        let p3 = split.get(2) !? "x"
+        let p1 = split.get(0) ! "x"
+        let p2 = split.get(1) ! "x"
+        let p3 = split.get(2) ! "x"
         let n1_any = p1 == "x"
         let n2_any = p2 == "x"
         let n3_any = p3 == "x"

@@ -7,7 +7,7 @@ fn cmd_use(requested: ?String) {
     let vv = get_versions()
     let version: ?Version = null
     if isset(requested) {
-        version = Version.new(requested) !? null
+        version = Version.new(requested) ! null
         if !isset(version) {
             fetch(false)
             vv = get_versions()

@@ -21,7 +21,7 @@ class Build {
 
 fn builds_of(dir: String) Array[Build] {
     let result = Array[Build]{}
-    let config = config_of(dir) ?! return result
+    let config = config_of(dir) ?? return result
     let make = config.get("make")
     each make.object.keys() as name {
         let value = make.get(name)
@@ -33,7 +33,7 @@ fn builds_of(dir: String) Array[Build] {
             name: name
             dir: build_dir
             args: value.get("args").string
-            global: value.get("global").bool_value() !? false
+            global: value.get("global").bool_value() ! false
         })
     }
     return result

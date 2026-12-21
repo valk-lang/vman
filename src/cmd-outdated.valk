@@ -45,9 +45,9 @@ fn evaluate_outdated(
     require_of: fn(Version)(ValkRequire)
 ) OutdatedDep {
     let mask_name = mask_str.is_empty() ? "x.x.x" : mask_str
-    let mask = Mask.new(mask_name) !? null
-    let current_ver: ?Version = current_str.is_empty() ? null : (Version.new(current_str) !? null)
-    let newest_ver: ?Version = select_version(versions, null, null, require_of) !? null
+    let mask = Mask.new(mask_name) ! null
+    let current_ver: ?Version = current_str.is_empty() ? null : (Version.new(current_str) ! null)
+    let newest_ver: ?Version = select_version(versions, null, null, require_of) ! null
 
     // Fast path: already at or above the newest tag — no need to inspect per-tag valk requirements
     if isset(current_ver) && isset(newest_ver) && current_ver >= newest_ver {
@@ -62,8 +62,8 @@ fn evaluate_outdated(
         }
     }
 
-    let wanted_ver: ?Version = isset(mask) ? (select_version(versions, mask, valk, require_of) !? null) : null
-    let latest_ver: ?Version = select_version(versions, null, valk, require_of) !? null
+    let wanted_ver: ?Version = isset(mask) ? (select_version(versions, mask, valk, require_of) ! null) : null
+    let latest_ver: ?Version = select_version(versions, null, valk, require_of) ! null
 
     let has_wanted = isset(wanted_ver) && (!isset(current_ver) || wanted_ver > current_ver)
     let has_latest = isset(latest_ver) && (!isset(current_ver) || latest_ver > current_ver) && (!isset(wanted_ver) || latest_ver > wanted_ver)

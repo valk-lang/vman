@@ -29,9 +29,9 @@ class Version {
         let parts = v.split(".")
         if parts.length != 3 : throw .invalid
 
-        let p1 = parts.get(0) !? ""
-        let p2 = parts.get(1) !? ""
-        let p3 = parts.get(2) !? ""
+        let p1 = parts.get(0) ! ""
+        let p2 = parts.get(1) ! ""
+        let p3 = parts.get(2) ! ""
         if !p1.is_integer() || !p2.is_integer() || !p3.is_integer() : throw .invalid
 
         res.n1 = p1.to_uint() ! throw .invalid
