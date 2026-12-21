@@ -1,0 +1,275 @@
+// What a shell should offer for a command line that is half typed.
+//
+// The shell hands over every word up to the cursor, the last one being the word being completed,
+// which is empty when the cursor sits after a space. Everything is worked out from what the
+// commands declare, so what a shell offers cannot drift from what the program takes.
+
+extend App {
+    /// Returns what a shell should offer for `words`, the command line up to the cursor.
+    ///
+    /// The first word is the program, and the last is the word being completed, empty when the
+    /// cursor is after a space. This is what the `__complete` command answers with, and it is
+    /// what a test can check without a shell.
+    ///
+    /// ```valk
+    /// assert(app.complete(.{ "vcs", "remote", "--" }).contains("--help"))
+    /// ```
+    + fn complete(words: Array[String]) Array[String] {
+        let result = this.complete_result(words)
+        let out = Array[String].new(result.items.length)
+        each result.items as item : out.append(item.value)
+        return out
+    }
+
+    /// Returns completion candidates with descriptions and the shell file-fallback directive.
+    + fn complete_result(words: Array[String]) CompletionResult {
+        let current = words.length > 1 ? (words.get(words.length - 1) ! "") : ""
+        let before_end = words.length > 1 ? words.length - 1 : 0
+
+        // Walk every word before the cursor using the same rules as `parse_command_line`:
+        // global/parent options before subcommands, UTF-8 short clusters, attached short values (`-bmain`),
+        // negative numbers, and `--` end-of-options.
+        let command = this.root
+        let seen_positional: uint = 0
+        let pending_option: ?Option = null
+        let after_double_dash = false
+
+        let i: uint = 1
+        while i < before_end {
+            let word = words.get(i++) ! ""
+
+            if after_double_dash : continue
+
+            if isset(pending_option) {
+                pending_option = null
+                continue
+            }
+
+            if word == "--" {
+                after_double_dash = true
+                continue
+            }
+
+            if word.starts_with("--") {
+                let body = word.range(2, word.length - 2)
+                if !body.contains("=") {
+                    let opt = command.find_option(body)
+                    if isset(opt) : pending_option = opt
+                }
+                continue
+            }
+
+            if word.length > 1 && word[0] == '-' {
+                if is_negative_number(word) && !uses_digit_letters(command) {
+                    seen_positional++
+                    continue
+                }
+                // Walk short cluster left-to-right with bounds-checked UTF-8 widths
+                let letters = word.range(1, word.length - 1)
+                let at: uint = 0
+                while at < letters.length {
+                    let clen = next_utf8_len(letters, at)
+                    if clen == 0 : break
+                    let letter = letters.range(at, clen)
+                    at += clen
+                    if isset(command.find_short_flag(letter)) : continue
+                    let opt = command.find_short_option(letter)
+                    if isset(opt) {
+                        // If characters follow this option in the same word (e.g. `-bmain` or `-b=main`),
+                        // the option already received its value; otherwise the next word is its value.
+                        if at >= letters.length : pending_option = opt
+                        break
+                    }
+                }
+                continue
+            }
+
+            // A subcommand may appear before any positional argument, even after parent options
+            if seen_positional == 0 {
+                let sub = command.find(word)
+                if isset(sub) {
+                    command = sub
+                    continue
+                }
+            }
+
+            seen_positional++
+        }
+
+        // After a `--` everything is a value, and nothing is offered (allow default file completion)
+        if after_double_dash : return CompletionResult { items: .{}, mode: CompleteMode.default }
+
+        // A value that belongs to the option before the cursor
+        if isset(pending_option) {
+            return CompletionResult {
+                items: offered_option_items(pending_option, words, current)
+                mode: pending_option.complete_mode
+            }
+        }
+
+        let has_version = this.version.length > 0
+
+        if current.starts_with("--") {
+            // `--name=value`: the part after the `=` is the value
+            let equals = current.index_of_byte('=') ! 0
+            if equals > 0 {
+                let name = current.range(2, equals - 2)
+                let typed = current.range(equals + 1, current.length - equals - 1)
+                let option = command.find_option(name)
+                if !isset(option) : return CompletionResult { items: .{}, mode: CompleteMode.no_files }
+                let values = offered_option_items(option, words, typed)
+                let out = Array[CompletionItem].new(values.length)
+                each values as item {
+                    out.append(CompletionItem { value: "--" + name + "=" + item.value, description: item.description })
+                }
+                return CompletionResult { items: out, mode: option.complete_mode }
+            }
+            return CompletionResult {
+                items: filter_items(long_name_items(command, has_version), current)
+                mode: CompleteMode.no_files
+            }
+        }
+
+        if current.length > 0 && current[0] == '-' {
+            // A single dash offers both forms; a letter after it only the short ones
+            let names = current == "-" ? all_option_items(command, has_version) : short_name_items(command)
+            return CompletionResult {
+                items: filter_items(names, current)
+                mode: CompleteMode.no_files
+            }
+        }
+
+        // A subcommand (if no positional yet), or a value for the argument at `seen_positional`
+        let candidates = Array[CompletionItem]{}
+        if seen_positional == 0 {
+            each command.commands as sub {
+                if !sub.hidden {
+                    candidates.append(CompletionItem { value: sub.name, description: sub.summary })
+                }
+            }
+        }
+        let mode = CompleteMode.default
+        let argument = argument_at_index(command, seen_positional)
+        if isset(argument) {
+            mode = argument.complete_mode
+            each argument.choices as choice {
+                candidates.append(CompletionItem { value: choice })
+            }
+            let completer = argument.complete
+            if isset(completer) {
+                each completer(words) as val {
+                    candidates.append(CompletionItem { value: val })
+                }
+            }
+        }
+        return CompletionResult {
+            items: filter_items(candidates, current)
+            mode: mode
+        }
+    }
+}
+
+fn argument_at_index(command: Command, filled: uint) ?Argument {
+    let arguments = command.arguments
+    if arguments.length == 0 : return null
+    if filled >= arguments.length {
+        let last = arguments.get(arguments.length - 1) ! null
+        if isset(last) && last.variadic : return last
+        return null
+    }
+    return arguments.get(filled) ! null
+}
+
+fn offered_option_items(option: Option, words: Array[String], typed: String) Array[CompletionItem] {
+    let candidates = Array[CompletionItem]{}
+    each option.choices as choice {
+        candidates.append(CompletionItem { value: choice })
+    }
+    let completer = option.complete
+    if isset(completer) {
+        each completer(words) as val {
+            candidates.append(CompletionItem { value: val })
+        }
+    }
+    return filter_items(candidates, typed)
+}
+
+fn long_name_items(command: Command, has_version: bool) Array[CompletionItem] {
+    let items = Array[CompletionItem]{}
+    each command.flags as flag {
+        if flag.hidden : continue
+        items.append(CompletionItem { value: "--" + flag.long, description: flag.help })
+        if flag.negatable : items.append(CompletionItem { value: "--no-" + flag.long, description: flag.help })
+    }
+    each command.options as option {
+        if option.hidden : continue
+        items.append(CompletionItem { value: "--" + option.long, description: option.help })
+    }
+    let above = command.parent
+    while isset(above) {
+        each above.flags as flag {
+            if !flag.global || flag.hidden : continue
+            items.append(CompletionItem { value: "--" + flag.long, description: flag.help })
+            if flag.negatable : items.append(CompletionItem { value: "--no-" + flag.long, description: flag.help })
+        }
+        each above.options as option {
+            if !option.global || option.hidden : continue
+            items.append(CompletionItem { value: "--" + option.long, description: option.help })
+        }
+        above = above.parent
+    }
+    if !isset(command.find_flag("help")) && !isset(command.find_option("help")) {
+        items.append(CompletionItem { value: "--help", description: "Show this help" })
+    }
+    if has_version && !isset(command.parent) && !isset(command.find_flag("version")) && !isset(command.find_option("version")) {
+        items.append(CompletionItem { value: "--version", description: "Show the version" })
+    }
+    return items
+}
+
+fn short_name_items(command: Command) Array[CompletionItem] {
+    let items = Array[CompletionItem]{}
+    each command.flags as flag {
+        if !flag.hidden && flag.short.length > 0 {
+            items.append(CompletionItem { value: "-" + flag.short, description: flag.help })
+        }
+    }
+    each command.options as option {
+        if !option.hidden && option.short.length > 0 {
+            items.append(CompletionItem { value: "-" + option.short, description: option.help })
+        }
+    }
+    let above = command.parent
+    while isset(above) {
+        each above.flags as flag {
+            if flag.global && !flag.hidden && flag.short.length > 0 {
+                items.append(CompletionItem { value: "-" + flag.short, description: flag.help })
+            }
+        }
+        each above.options as option {
+            if option.global && !option.hidden && option.short.length > 0 {
+                items.append(CompletionItem { value: "-" + option.short, description: option.help })
+            }
+        }
+        above = above.parent
+    }
+    if !isset(command.find_short_flag("h")) && !isset(command.find_short_option("h")) {
+        items.append(CompletionItem { value: "-h", description: "Show this help" })
+    }
+    return items
+}
+
+fn all_option_items(command: Command, has_version: bool) Array[CompletionItem] {
+    let items = short_name_items(command)
+    items.append_many(long_name_items(command, has_version))
+    return items
+}
+
+fn filter_items(candidates: Array[CompletionItem], prefix: String) Array[CompletionItem] {
+    if prefix.length == 0 : return candidates
+    let out = Array[CompletionItem]{}
+    each candidates as candidate {
+        if candidate.value.starts_with(prefix) : out.append(candidate)
+    }
+    return out
+}

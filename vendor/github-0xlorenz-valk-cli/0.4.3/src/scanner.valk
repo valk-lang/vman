@@ -1,0 +1,197 @@
+/// One token yielded by `Scanner`.
++ union Token {
+    /// A long option `--name`. If the word was `--name=value`, call `scanner.value()` to read `value`
+    /// or `scanner.reject_inline_value()` for switches.
+    long(String)
+    /// A single-letter option `-s` (UTF-8 aware). For an option taking a value, call `scanner.value()`.
+    short(String)
+    /// A positional value (including `-`, negative numbers when `digit_flags` is false, and everything after `--`).
+    positional(String)
+    /// The `--` end-of-options separator; every subsequent token is yielded as `.positional`.
+    double_dash
+}
+
+/// Safe, zero-allocation streaming command-line tokenizer.
+///
+/// Shares the exact POSIX/UTF-8 tokenization rules of `App.parse` (`--long val`, `--long=val`,
+/// `-s val`, `-sval`, `-s=val`, `-vq`, negative numbers, `-`, and `--`) without allocating
+/// command trees, maps, or arrays. Ideal for minimal tools, hot-loop dispatchers, and custom parsers.
+///
+/// ```valk
+/// let scan = cli.Scanner.new(args)
+/// while true {
+///     let tok = scan.next() ?! break
+///     match tok {
+///         .long("verbose") | .short("v") => {
+///             scan.reject_inline_value() !>
+///             verbose = true
+///         }
+///         .long("output") | .short("o") => {
+///             output = scan.value() !>
+///         }
+///         .positional(arg) => files.append(arg)
+///         .double_dash => {}
+///         _ => throw .unknown_flag("Unknown option", "")
+///     }
+/// }
+/// ```
++ class Scanner {
+    args: Array[String]
+    index: uint (1)
+    /// When true, tokens like `-1` are parsed as short flags rather than negative-number positionals.
+    + digit_flags: bool (false)
+    only_values: bool (false)
+    // Short-cluster state when iterating `-abc`
+    cluster: String ("")
+    cluster_at: uint (0)
+    // Last emitted option name (for error messages in `value()` / `reject_inline_value()`)
+    last_name: String ("")
+    last_is_long: bool (false)
+    // Attached inline value from `--name=value`
+    has_inline: bool (false)
+    inline_val: String ("")
+
+    /// Creates a new `Scanner` over `args`, starting at index `start` (default `1`, skipping `argv[0]`).
+    + static fn new(args: Array[String], start: uint (1), digit_flags: bool (false)) Scanner {
+        return Scanner {
+            args: args
+            index: start
+            digit_flags: digit_flags
+        }
+    }
+
+    /// Resets this scanner to reuse it over a new argument list without allocating a new `Scanner`.
+    + fn reset(args: Array[String], start: uint (1), digit_flags: bool (false)) {
+        this.args = args
+        this.index = start
+        this.digit_flags = digit_flags
+        this.only_values = false
+        this.cluster = ""
+        this.cluster_at = 0
+        this.last_name = ""
+        this.last_is_long = false
+        this.has_inline = false
+        this.inline_val = ""
+    }
+
+    /// Returns whether `--` has already been encountered.
+    + fn after_double_dash() bool {
+        return this.only_values
+    }
+
+    /// Returns the number of unconsumed words remaining in `args`.
+    + fn remaining() uint {
+        if this.index >= this.args.length : return 0
+        return this.args.length - this.index
+    }
+
+    /// Returns the inline value from `--name=value` if present on the current `.long` token, without consuming the next arg.
+    + fn inline_value() ?String {
+        if this.has_inline : return this.inline_val
+        return null
+    }
+
+    /// Throws `.usage` if the current `.long` token was given an inline `=value` (for boolean switches).
+    + fn reject_inline_value(command_path: String ("")) !Error {
+        if this.has_inline {
+            this.has_inline = false
+            this.inline_val = ""
+            throw .usage("--" + this.last_name + " is a switch and takes no value", command_path)
+        }
+    }
+
+    /// Returns the next token from the command line, or `null` when all arguments have been read.
+    + fn next() ?Token {
+        this.has_inline = false
+        this.inline_val = ""
+
+        // Continue an active short-option cluster (e.g. `-vq`)
+        if this.cluster_at < this.cluster.length {
+            let clen = next_utf8_len(this.cluster, this.cluster_at)
+            if clen > 0 {
+                let letter = this.cluster.range(this.cluster_at, clen)
+                this.cluster_at += clen
+                this.last_name = letter
+                this.last_is_long = false
+                return .short(letter)
+            }
+            this.cluster = ""
+            this.cluster_at = 0
+        }
+
+        if this.index >= this.args.length : return null
+        let word = this.args.get(this.index++) ! ""
+
+        if this.only_values : return .positional(word)
+        if word == "--" {
+            this.only_values = true
+            return .double_dash
+        }
+
+        if word.starts_with("--") {
+            let body = word.range(2, word.length - 2)
+            let equals = body.index_of_byte('=') ! 0
+            if equals > 0 {
+                this.last_name = body.range(0, equals)
+                this.inline_val = body.range(equals + 1, body.length - equals - 1)
+                this.has_inline = true
+            } else {
+                this.last_name = body
+            }
+            this.last_is_long = true
+            return .long(this.last_name)
+        }
+
+        if !this.digit_flags && is_negative_number(word) {
+            return .positional(word)
+        }
+
+        if word.length > 1 && word[0] == '-' {
+            this.cluster = word.range(1, word.length - 1)
+            this.cluster_at = 0
+            let clen = next_utf8_len(this.cluster, 0)
+            if clen > 0 {
+                let letter = this.cluster.range(0, clen)
+                this.cluster_at = clen
+                this.last_name = letter
+                this.last_is_long = false
+                return .short(letter)
+            }
+        }
+
+        return .positional(word)
+    }
+
+    /// Reads the value belonging to the most recently emitted `.long` or `.short` token.
+    ///
+    /// - For `--name=val`, returns `val`.
+    /// - For `-sval` or `-s=val`, consumes the remainder of the short cluster (stripping one leading `=`).
+    /// - Otherwise consumes and returns the next word in `args`, throwing `.missing_value` if none remains.
+    + fn value(command_path: String ("")) String !Error {
+        if this.last_is_long {
+            if this.has_inline {
+                let v = this.inline_val
+                this.has_inline = false
+                this.inline_val = ""
+                return v
+            }
+            if this.index >= this.args.length {
+                throw .missing_value("--" + this.last_name + " needs a value", command_path)
+            }
+            return this.args.get(this.index++) ! ""
+        }
+
+        // Short option: check remaining bytes in the short cluster first
+        if this.cluster_at < this.cluster.length {
+            let v = this.cluster.range(this.cluster_at, this.cluster.length - this.cluster_at)
+            if v.starts_with("=") : v = v.range(1, v.length - 1)
+            this.cluster = ""
+            this.cluster_at = 0
+            return v
+        }
+        if this.index >= this.args.length {
+            throw .missing_value("-" + this.last_name + " needs a value", command_path)
+        }
+        return this.args.get(this.index++) ! ""
+    }
+}

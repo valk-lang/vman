@@ -1,0 +1,435 @@
+use cli
+use valk.core
+
+test "Command aliases" {
+    let app = cli.App.new("pkg", "Package manager", "1.0.0")
+    app.colors = false
+
+    let remove = cli.Command.new("remove", "Remove a package")
+    remove.alias("rm").with_aliases(.{ "del", "uninstall" })
+    remove.argument("name", "Package name", true)
+    app.root.command(remove)
+
+    // Find and parse by primary name and every alias
+    assert(isset(app.root.find("remove")))
+    assert(isset(app.root.find("rm")))
+    assert(isset(app.root.find("del")))
+    assert(isset(app.root.find("uninstall")))
+
+    let ctx = app.parse(.{ "pkg", "rm", "zlib" }) ! { println(E.message) assert(false) return }
+    assert(ctx.command.name == "remove")
+    assert(ctx.arg("name") == "zlib")
+
+    let ctx2 = app.parse(.{ "pkg", "del", "zlib" }) ! { println(E.message) assert(false) return }
+    assert(ctx2.command.name == "remove")
+
+    // Help text displays aliases next to the command name
+    let help = app.help()
+    assert(help.contains("remove, rm, del, uninstall"))
+
+    // Typo suggestions include aliases
+    let suggested = false
+    app.parse(.{ "pkg", "uninstal" }) ! {
+        suggested = E is .unknown_command && E.message.contains("Did you mean 'uninstall'")
+    }
+    assert(suggested)
+}
+
+test "Hidden commands, flags, and options" {
+    let app = cli.App.new("tool", "A tool", "1.0.0")
+    app.colors = false
+    app.root.add_flag(cli.Flag { long: "verbose", short: "v", help: "Verbose output" })
+    app.root.add_flag(cli.Flag { long: "secret-flag", short: "s", help: "Hidden flag", hidden: true })
+    app.root.add_option(cli.Option { long: "secret-opt", help: "Hidden option", hidden: true })
+
+    let pub_cmd = cli.Command.new("run", "Run normally")
+    let hid_cmd = cli.Command.new("internal", "Internal debug command")
+    hid_cmd.hidden = true
+    app.root.command(pub_cmd)
+    app.root.command(hid_cmd)
+
+    // Hidden items are excluded from help text
+    let help = app.help()
+    assert(help.contains("--verbose"))
+    assert(help.contains("run"))
+    assert(!help.contains("secret-flag"))
+    assert(!help.contains("secret-opt"))
+    assert(!help.contains("internal"))
+
+    // Hidden items are excluded from completions
+    let comps = app.complete(.{ "tool", "--" })
+    assert(comps.contains("--verbose"))
+    assert(!comps.contains("--secret-flag"))
+    assert(!comps.contains("--secret-opt"))
+    let cmd_comps = app.complete(.{ "tool", "" })
+    assert(cmd_comps.contains("run"))
+    assert(!cmd_comps.contains("internal"))
+
+    // Hidden items are excluded from typo suggestions
+    let no_secret_hint = false
+    app.parse(.{ "tool", "--secret-fla" }) ! {
+        no_secret_hint = E is .unknown_flag && !E.message.contains("secret-flag")
+    }
+    assert(no_secret_hint)
+    let no_cmd_hint = false
+    app.parse(.{ "tool", "interna" }) ! {
+        no_cmd_hint = E is .unknown_command && !E.message.contains("internal")
+    }
+    assert(no_cmd_hint)
+
+    // Hidden items still parse when typed explicitly
+    let ctx = app.parse(.{ "tool", "-s", "--secret-opt", "val", "internal" }) ! {
+        println(E.message)
+        assert(false)
+        return
+    }
+    assert(ctx.flag("secret-flag"))
+    assert(ctx.value("secret-opt") == "val")
+    assert(ctx.command.name == "internal")
+}
+
+test "Counted flags and negatable flags" {
+    let app = cli.App.new("tool", "A tool", "1.0.0")
+    app.colors = false
+    app.root.add_flag(cli.Flag { long: "verbose", short: "v", help: "Increase verbosity", negatable: true })
+    app.root.add_flag(cli.Flag { long: "color", help: "Use color", negatable: true })
+
+    // `-vvv` counts to 3, `--verbose` adds another
+    let ctx = app.parse(.{ "tool", "-vvv", "--verbose" }) ! { println(E.message) assert(false) return }
+    assert(ctx.flag("verbose"))
+    assert(ctx.count("verbose") == 4)
+    assert(!ctx.flag("color"))
+    assert(ctx.count("color") == 0)
+
+    // `--no-verbose` clears both flag and count
+    let negated = app.parse(.{ "tool", "-vv", "--no-verbose" }) ! { println(E.message) assert(false) return }
+    assert(!negated.flag("verbose"))
+    assert(negated.count("verbose") == 0)
+
+    // Re-enabling after negation sets count to 1
+    let reenabled = app.parse(.{ "tool", "--no-verbose", "-v" }) ! { println(E.message) assert(false) return }
+    assert(reenabled.flag("verbose"))
+    assert(reenabled.count("verbose") == 1)
+
+    // `--no-color=true` is rejected as a switch taking no value
+    let bad_val = false
+    app.parse(.{ "tool", "--no-color=true" }) ! { bad_val = E is .usage && E.message.contains("switch") }
+    assert(bad_val)
+
+    // Help shows `--[no-]`
+    let help = app.help()
+    assert(help.contains("-v, --[no-]verbose"))
+    assert(help.contains("    --[no-]color"))
+
+    // Completion offers `--no-*`
+    let opts = app.complete(.{ "tool", "--" })
+    assert(opts.contains("--verbose"))
+    assert(opts.contains("--no-verbose"))
+    assert(opts.contains("--no-color"))
+}
+
+synctest "Negatable flag overrides environment variable" {
+    let app = cli.App.new("tool")
+    app.root.add_flag(cli.Flag { long: "debug", env: "VALK_CLI_NEG_DEBUG", negatable: true })
+
+    core.setenv("VALK_CLI_NEG_DEBUG", "TRUE") ! { assert(false) return }
+    let from_env = app.parse(.{ "tool" }) ! { println(E.message) assert(false) return }
+    assert(from_env.flag("debug"))
+    assert(from_env.count("debug") == 1)
+
+    let overridden = app.parse(.{ "tool", "--no-debug" }) ! { println(E.message) assert(false) return }
+    assert(!overridden.flag("debug"))
+    assert(overridden.count("debug") == 0)
+
+    core.unsetenv("VALK_CLI_NEG_DEBUG") ! { assert(false) return }
+}
+
+test "Struct-based registration and typed getters" {
+    let app = cli.App.new("calc")
+    app.root.add_option(cli.Option { long: "port", short: "p", default: "8080" })
+    app.root.add_option(cli.Option { long: "ratio", short: "r", default: "1.5" })
+    app.root.add_option(cli.Option { long: "num", short: "n", repeated: true })
+    app.root.add_option(cli.Option { long: "unum", repeated: true })
+    app.root.add_option(cli.Option { long: "fnum", repeated: true })
+    app.root.add_argument(cli.Argument { name: "count", default: "10" })
+    app.root.add_argument(cli.Argument { name: "scale", default: "2.25" })
+    app.root.add_argument(cli.Argument { name: "offset", default: "-7" })
+
+    let ctx = app.parse(.{ "calc", "-n", "-1", "-n", "42", "--unum", "0", "--unum", "99", "--fnum", "1.5", "--fnum", "-2.5" }) ! {
+        println(E.message)
+        assert(false)
+        return
+    }
+    assert((ctx.uint("port") ! { assert(false) return }) == 8080)
+    assert((ctx.float("ratio") ! { assert(false) return }) == 1.5)
+
+    let ints = ctx.ints("num") ! { assert(false) return }
+    assert(ints.length == 2 && (ints.get(0) ! 0) == -1 && (ints.get(1) ! 0) == 42)
+
+    let uints = ctx.uints("unum") ! { assert(false) return }
+    assert(uints.length == 2 && (uints.get(0) ! 9) == 0 && (uints.get(1) ! 0) == 99)
+
+    let floats = ctx.floats("fnum") ! { assert(false) return }
+    assert(floats.length == 2 && (floats.get(0) ! 0) == 1.5 && (floats.get(1) ! 0) == -2.5)
+
+    // Argument defaults + typed argument getters
+    assert((ctx.arg_uint("count") ! { assert(false) return }) == 10)
+    assert((ctx.arg_float("scale") ! { assert(false) return }) == 2.25)
+    assert((ctx.arg_int("offset") ! { assert(false) return }) == -7)
+
+    // Negative rejected by uint() and arg_uint()
+    let neg_opt = app.parse(.{ "calc", "--port", "-5" }) ! { assert(false) return }
+    let neg_failed = false
+    neg_opt.uint("port") ! { neg_failed = E is .invalid_value }
+    assert(neg_failed)
+
+    let neg_arg = app.parse(.{ "calc", "-3" }) ! { assert(false) return }
+    let neg_arg_failed = false
+    neg_arg.arg_uint("count") ! { neg_arg_failed = E is .invalid_value }
+    assert(neg_arg_failed)
+}
+
+test "Explicit empty numeric values throw invalid_value" {
+    let app = cli.App.new("tool")
+    app.root.add_option(cli.Option { long: "times", default: "3" })
+    app.root.add_option(cli.Option { long: "ratio", default: "1.5" })
+    app.root.add_argument(cli.Argument { name: "n" })
+
+    let ctx = app.parse(.{ "tool", "--times=", "--ratio", "", "" }) ! {
+        println(E.message)
+        assert(false)
+        return
+    }
+    assert(ctx.has("times"))
+    assert(ctx.value("times") == "")
+
+    let int_err = false
+    ctx.int("times", 5) ! { int_err = E is .invalid_value }
+    assert(int_err)
+
+    let uint_err = false
+    ctx.uint("times", 5) ! { uint_err = E is .invalid_value }
+    assert(uint_err)
+
+    let float_err = false
+    ctx.float("ratio", 2.0) ! { float_err = E is .invalid_value }
+    assert(float_err)
+
+    let arg_int_err = false
+    ctx.arg_int("n", 9) ! { arg_int_err = E is .invalid_value }
+    assert(arg_int_err)
+
+    let arg_uint_err = false
+    ctx.arg_uint("n", 9) ! { arg_uint_err = E is .invalid_value }
+    assert(arg_uint_err)
+
+    let arg_float_err = false
+    ctx.arg_float("n", 9.0) ! { arg_float_err = E is .invalid_value }
+    assert(arg_float_err)
+}
+
+synctest "Argument choices, default, env, and custom validators" {
+    let app = cli.App.new("deploy")
+    app.colors = false
+    app.root.add_option(cli.Option {
+        long: "replicas"
+        validate: fn(val: String) !cli.Error {
+            let n = val.to_int() ! { throw .invalid_value("--replicas must be an integer", "") }
+            if n < 1 || n > 10 : throw .invalid_value("--replicas must be between 1 and 10", "")
+        }
+    })
+    app.root.add_argument(cli.Argument {
+        name: "env"
+        help: "Target environment"
+        default: "staging"
+        env: "VALK_CLI_DEPLOY_ENV"
+        choices: .{ "dev", "staging", "prod" }
+    })
+    app.root.add_argument(cli.Argument {
+        name: "tag"
+        help: "Release tag"
+        validate: fn(val: String) !cli.Error {
+            if !val.starts_with("v") : throw .invalid_value("tag must start with 'v'", "")
+        }
+    })
+
+    // Help shows argument choices, default, and env
+    let help = app.help()
+    assert(help.contains("[dev|staging|prod]"))
+    assert(help.contains("[default: staging]"))
+    assert(help.contains("[VALK_CLI_DEPLOY_ENV]"))
+
+    // Default applies when neither CLI nor env is set
+    let dflt = app.parse(.{ "deploy" }) ! { println(E.message) assert(false) return }
+    assert(dflt.arg("env") == "staging")
+
+    // Env overrides default and is validated against choices
+    core.setenv("VALK_CLI_DEPLOY_ENV", "prod") ! { assert(false) return }
+    let from_env = app.parse(.{ "deploy" }) ! { println(E.message) assert(false) return }
+    assert(from_env.arg("env") == "prod")
+
+    core.setenv("VALK_CLI_DEPLOY_ENV", "invalid") ! { assert(false) return }
+    let bad_env = false
+    app.parse(.{ "deploy" }) ! { bad_env = E is .invalid_value && E.message.contains("VALK_CLI_DEPLOY_ENV") }
+    assert(bad_env)
+    core.unsetenv("VALK_CLI_DEPLOY_ENV") ! { assert(false) return }
+
+    // Custom option validator runs during parse and inherits command path
+    let bad_opt = false
+    app.parse(.{ "deploy", "--replicas", "99" }) ! {
+        bad_opt = E is .invalid_value && E.message.contains("between 1 and 10") && E.command == "deploy"
+    }
+    assert(bad_opt)
+
+    // Custom argument validator runs during parse
+    let bad_arg = false
+    app.parse(.{ "deploy", "dev", "1.0.0" }) ! {
+        bad_arg = E is .invalid_value && E.message.contains("start with 'v'") && E.command == "deploy"
+    }
+    assert(bad_arg)
+
+    // Valid invocation passes all checks
+    let ok = app.parse(.{ "deploy", "--replicas", "3", "prod", "v2.0" }) ! { println(E.message) assert(false) return }
+    assert(ok.value("replicas") == "3" && ok.arg("env") == "prod" && ok.arg("tag") == "v2.0")
+}
+
+test "Option constraints: conflicts and requires" {
+    let app = cli.App.new("fmt")
+    app.root.add_flag(cli.Flag { long: "json", conflicts: .{ "yaml" } })
+    app.root.add_flag(cli.Flag { long: "yaml", conflicts: .{ "json" } })
+    app.root.add_option(cli.Option { long: "tls-key", requires: .{ "tls-cert" } })
+    app.root.add_option(cli.Option { long: "tls-cert" })
+
+    // Conflicting flags rejected
+    let conflict_err = false
+    app.parse(.{ "fmt", "--json", "--yaml" }) ! {
+        conflict_err = E is .usage && E.message.contains("cannot be used with")
+    }
+    assert(conflict_err)
+
+    // Missing required dependency rejected
+    let req_err = false
+    app.parse(.{ "fmt", "--tls-key", "k.pem" }) ! {
+        req_err = E is .missing_argument && E.message.contains("requires --tls-cert")
+    }
+    assert(req_err)
+
+    // Satisfied dependency succeeds
+    let ok = app.parse(.{ "fmt", "--json", "--tls-key", "k.pem", "--tls-cert", "c.pem" }) ! {
+        println(E.message)
+        assert(false)
+        return
+    }
+    assert(ok.flag("json") && ok.value("tls-key") == "k.pem" && ok.value("tls-cert") == "c.pem")
+}
+
+test "before_run and after_run lifecycle hooks" {
+    let trace = Array[String]{}
+    let app = cli.App.new("svc", "Service", "1.0.0")
+    app.colors = false
+    let out = ByteBuffer.new(64)
+    let err = ByteBuffer.new(64)
+    app.out = out
+    app.errors = err
+
+    app.root.on_before_run(fn(ctx: cli.Context) !cli.Error {
+        trace.append("root:before")
+    })
+    app.root.on_after_run(fn(ctx: cli.Context) !cli.Error {
+        trace.append("root:after")
+    })
+
+    let sub = cli.Command.new("db", "Database")
+    sub.on_before_run(fn(ctx: cli.Context) !cli.Error {
+        trace.append("db:before")
+    })
+    sub.on_after_run(fn(ctx: cli.Context) !cli.Error {
+        trace.append("db:after")
+    })
+
+    let migrate = cli.Command.new("migrate", "Run migrations")
+    migrate.add_flag(cli.Flag { long: "fail-before" })
+    migrate.add_flag(cli.Flag { long: "fail-run" })
+    migrate.on_before_run(fn(ctx: cli.Context) !cli.Error {
+        trace.append("migrate:before")
+        if ctx.flag("fail-before") : throw .usage("before failed", "")
+    })
+    migrate.on_run(fn(ctx: cli.Context) i32 !cli.Error {
+        trace.append("migrate:run")
+        if ctx.flag("fail-run") : throw .usage("run failed", "")
+        return 0
+    })
+    migrate.on_after_run(fn(ctx: cli.Context) !cli.Error {
+        trace.append("migrate:after")
+    })
+
+    sub.command(migrate)
+    app.root.command(sub)
+
+    // Normal run: top-down before, handler, bottom-up after
+    assert(app.run(.{ "svc", "db", "migrate" }) == 0)
+    assert(trace.join(",") == "root:before,db:before,migrate:before,migrate:run,migrate:after,db:after,root:after")
+
+    // Help does not run hooks
+    trace.clear()
+    assert(app.run(.{ "svc", "db", "migrate", "--help" }) == 0)
+    assert(trace.length == 0)
+
+    // Failure in before_run aborts handler and exits 2
+    trace.clear()
+    assert(app.run(.{ "svc", "db", "migrate", "--fail-before" }) == 2)
+    assert(trace.join(",") == "root:before,db:before,migrate:before")
+
+    // Failure in handler still runs after_run cleanup hooks bottom-up and exits 2
+    trace.clear()
+    assert(app.run(.{ "svc", "db", "migrate", "--fail-run" }) == 2)
+    assert(trace.join(",") == "root:before,db:before,migrate:before,migrate:run,migrate:after,db:after,root:after")
+}
+
+test "Built-in help subcommand, examples, footer, and wrapping" {
+    let app = cli.App.new("mytool", "My tool", "1.0.0")
+    app.colors = false
+    app.help_width = 50
+    let out = ByteBuffer.new(256)
+    let err = ByteBuffer.new(256)
+    app.out = out
+    app.errors = err
+
+    app.root.flag("verbose", "v", "Enable verbose logging across all subcommands and operations", "", true)
+    app.root.add_option(cli.Option { long: "mode", help: "", default: "fast" })
+    app.root.examples = "mytool build --release\nmytool help build"
+    app.root.footer = "See https://example.com for more."
+
+    let build = cli.Command.new("build", "Build project")
+    build.description = "Builds the project\nwith full details."
+    build.flag("release", "r", "Line one\nLine two")
+    app.root.command(build)
+    app.add_help_command()
+
+    // `mytool help` prints root help with Examples and footer
+    assert(app.run(.{ "mytool", "help" }) == 0)
+    let root_help = out.to_string()
+    assert(root_help.contains("Examples:\n  mytool build --release\n  mytool help build\n"))
+    assert(root_help.contains("See https://example.com for more."))
+    // Empty help with non-empty extra uses 2 spaces for alignment
+    assert(root_help.contains("--mode <value>  [default: fast]"))
+    // Wrapped verbose description spans multiple lines cleanly
+    assert(root_help.contains("Enable verbose logging"))
+
+    // `mytool help build` prints subcommand help with aligned multiline flag help
+    out.clear()
+    assert(app.run(.{ "mytool", "help", "build" }) == 0)
+    let build_help = out.to_string()
+    assert(build_help.contains("mytool build [options]"))
+    assert(build_help.contains("Builds the project\nwith full details."))
+    assert(build_help.contains("Line one\n"))
+    assert(build_help.contains("  Line two"))
+
+    // `mytool help nonexistent` fails with exit 2 and suggestion
+    assert(app.run(.{ "mytool", "help", "buil" }) == 2)
+    assert(err.to_string().contains("Did you mean 'build'"))
+
+    // Completion for `help` command works with and without leading global flags
+    assert(app.complete(.{ "mytool", "help", "" }).contains("build"))
+    assert(app.complete(.{ "mytool", "-v", "help", "b" }).contains("build"))
+}

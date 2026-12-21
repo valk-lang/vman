@@ -1,0 +1,110 @@
+/// Controls how a shell falls back when completing an option or argument.
++ enum CompleteMode {
+    /// Fall back to file completion when no candidates are returned.
+    default
+    /// Offer file path completion.
+    files
+    /// Offer directory path completion.
+    directories
+    /// Do not fall back to file completion when no candidates are returned.
+    no_files
+}
+
+/// One completion candidate with an optional description shown by shells that support it (zsh, fish, PowerShell).
++ class CompletionItem {
+    /// The text inserted by the shell.
+    + value: String
+    /// Optional short description shown alongside the candidate.
+    + description: String ("")
+}
+
+/// The result of tab completion: candidates and how the shell should handle file fallback.
++ class CompletionResult {
+    /// The matching candidates.
+    + items: Array[CompletionItem] (.{})
+    /// Directive controlling file/directory completion fallback.
+    + mode: CompleteMode (CompleteMode.default)
+}
+
+/// A switch: `--verbose`, or `-v`. It takes no value, and is either given or not.
++ class Flag {
+    /// The long name, written as `--name`.
+    + long: String
+    /// The single letter form, written as `-n`, or "" when it has none.
+    + short: String ("")
+    /// One line for the help text.
+    + help: String ("")
+    /// An environment variable that turns the flag on when it is `1`, `true`, `yes` or `on` (case-insensitive).
+    + env: String ("")
+    /// Whether the commands under this one accept it too: `tool remote -v`.
+    + global: bool (false)
+    /// Whether this flag is hidden from help text, completions, and typo suggestions.
+    + hidden: bool (false)
+    /// Whether `--no-<long>` is also accepted to explicitly turn the flag off (overriding env vars or earlier flags).
+    + negatable: bool (false)
+    /// Long names of flags or options that cannot be used together with this flag.
+    + conflicts: Array[String] (.{})
+    /// Long names of flags or options that must also be provided when this flag is given.
+    + requires: Array[String] (.{})
+}
+
+/// An option that takes a value: `--output file`, `--output=file`, or `-o file`.
++ class Option {
+    /// The long name, written as `--name`.
+    + long: String
+    /// The single letter form, written as `-n`, or "" when it has none.
+    + short: String ("")
+    /// One line for the help text.
+    + help: String ("")
+    /// The value used when the option is not given.
+    + default: String ("")
+    /// The word for the value in the help text, such as `file` in `--output <file>`.
+    + placeholder: String ("value")
+    /// An environment variable read when the option is not given.
+    + env: String ("")
+    /// Whether leaving it out is an error.
+    + required: bool (false)
+    /// Whether it may be given several times, collecting every value.
+    + repeated: bool (false)
+    /// The values the option allows, or empty when anything goes.
+    + choices: Array[String] (.{})
+    /// Lists the values a shell should offer for this option, given the words typed so far.
+    /// `choices` are offered without one.
+    + complete: ?fn(Array[String])(Array[String]) (null)
+    /// Whether the commands under this one accept it too: `tool remote --config file`.
+    + global: bool (false)
+    /// Whether this option is hidden from help text, completions, and typo suggestions.
+    + hidden: bool (false)
+    /// Optional custom validation callback invoked during `parse()` for each value.
+    + validate: ?fn(String)(!Error) (null)
+    /// Long names of flags or options that cannot be used together with this option.
+    + conflicts: Array[String] (.{})
+    /// Long names of flags or options that must also be provided when this option is given.
+    + requires: Array[String] (.{})
+    /// Controls file/directory fallback during shell completion.
+    + complete_mode: CompleteMode (CompleteMode.default)
+}
+
+/// A value that is not written behind a name: `mytool build <target>`.
++ class Argument {
+    /// The name, used in the usage line and to read the value.
+    + name: String
+    /// One line for the help text.
+    + help: String ("")
+    /// Whether leaving it out is an error.
+    + required: bool (false)
+    /// Whether it takes everything that is left, as `<files...>` does.
+    + variadic: bool (false)
+    /// Lists the values a shell should offer for this argument, given the words typed so far.
+    + complete: ?fn(Array[String])(Array[String]) (null)
+    /// The value used when the argument is not given.
+    + default: String ("")
+    /// An environment variable read when the argument is not given.
+    + env: String ("")
+    /// The values the argument allows, or empty when anything goes.
+    + choices: Array[String] (.{})
+    /// Optional custom validation callback invoked during `parse()` for each value.
+    + validate: ?fn(String)(!Error) (null)
+    /// Controls file/directory fallback during shell completion.
+    + complete_mode: CompleteMode (CompleteMode.default)
+}

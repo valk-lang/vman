@@ -40,7 +40,7 @@ test "Arguments" {
     assert(ctx.arg("source") == "first.txt")
     let extra = ctx.args("extra")
     assert(extra.length == 2)
-    assert((extra.get(1) !? "") == "third.txt")
+    assert((extra.get(1) ! "") == "third.txt")
 
     // Values and options may be mixed in any order
     let mixed = app.parse(args(.{ "first.txt", "--verbose", "second.txt" })) ! { assert(false) return }
@@ -52,18 +52,18 @@ test "Arguments" {
     let rest = app.parse(args(.{ "in.txt", "--", "--not-mine", "-x", "value" })) ! { assert(false) return }
     assert(rest.arg("source") == "in.txt")
     assert(rest.rest.length == 3)
-    assert((rest.rest.get(0) !? "") == "--not-mine")
+    assert((rest.rest.get(0) ! "") == "--not-mine")
 
     // A required argument that nothing filled takes the words after `--`
     let dashed = app.parse(args(.{ "--", "-file.txt", "-x" })) ! { println(E.message) assert(false) return }
     assert(dashed.arg("source") == "-file.txt")
     assert(dashed.rest.length == 1)
-    assert((dashed.rest.get(0) !? "") == "-x")
+    assert((dashed.rest.get(0) ! "") == "-x")
 
     // Negative numbers are values, unless digits are letters of the command
     let negative = app.parse(args(.{ "-5", "-0.5", "-v" })) ! { println(E.message) assert(false) return }
     assert(negative.arg("source") == "-5")
-    assert((negative.args("extra").get(0) !? "") == "-0.5")
+    assert((negative.args("extra").get(0) ! "") == "-0.5")
     assert(negative.flag("verbose"))
     let digits = cli.App.new("tool")
     digits.root.flag("one", "1", "One")
@@ -94,7 +94,7 @@ test "Repeated options and choices" {
     }
     let includes = ctx.values("include")
     assert(includes.length == 3)
-    assert((includes.get(2) !? "") == "three")
+    assert((includes.get(2) ! "") == "three")
     // The last value is what `value` answers with
     assert(ctx.value("include") == "three")
 

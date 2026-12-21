@@ -1,0 +1,265 @@
+use valk.io
+
+/// A program: its root command, and the running of it.
+///
+/// ```valk
+/// use cli
+///
+/// fn main(args: Array[String]) {
+///     let app = cli.App.new("greet", "Greet someone", "1.0.0")
+///     app.root.option("times", "n", "How often to greet", "1")
+///     app.root.argument("name", "Who to greet", true)
+///     app.root.on_run(fn(ctx: cli.Context) i32 !cli.Error {
+///         let times = ctx.int("times", 1) !>
+///         let i: uint = 0
+///         while i++ < times.to(uint) : println("Hello " + ctx.arg("name"))
+///         return 0
+///     })
+///     exit(app.run(args))
+/// }
+/// ```
++ class App {
+    /// The command the program itself is.
+    + root: Command
+    /// The version, shown by `--version`.
+    + version: String ("")
+    /// Where the help text goes. Standard output by default.
+    + out: io.Writer (io.stdout())
+    /// Where errors go. Standard error by default.
+    + errors: io.Writer (io.stderr())
+    /// Per-app colour override (`null` follows `cli.colors` for stdout and terminal detection for stderr).
+    + colors: ?bool (null)
+    /// Optional maximum column width for wrapping long help descriptions (`0` disables wrapping).
+    + help_width: uint (0)
+
+    /// Creates a program with a root command of the same name.
+    + static fn new(name: String, summary: String (""), version: String ("")) App {
+        return App {
+            root: Command.new(name, summary)
+            version: version
+        }
+    }
+
+    /// Reads the command line and runs the command it names.
+    ///
+    /// Returns what the program should exit with: what the command returned, 0 after help or the
+    /// version, and 2 when the command line could not be read, which is what a shell expects for
+    /// a usage error.
+    ///
+    /// `args` is what `main` is given, the program path first.
+    + fn run(args: Array[String]) i32 {
+        // The shells ask what to offer through hidden commands, which are not part of the help
+        let first = args.get(1) ! ""
+        if first == "__complete" || first == "__complete_desc" {
+            let words = Array[String]{}
+            let i: uint = 2
+            while i < args.length {
+                words.append(args.get(i) ! "")
+                i++
+            }
+            if words.length == 0 : words.append(this.root.name)
+            if first == "__complete" {
+                each this.complete(words) as candidate {
+                    this.out.write(candidate) _
+                    this.out.write("\n") _
+                }
+            } else {
+                let result = this.complete_result(words)
+                this.out.write(complete_mode_name(result.mode)) _
+                this.out.write("\n") _
+                each result.items as item {
+                    this.out.write(item.value) _
+                    if item.description.length > 0 {
+                        this.out.write("\t") _
+                        this.out.write(sanitize_completion_desc(item.description)) _
+                    }
+                    this.out.write("\n") _
+                }
+            }
+            return 0
+        }
+
+        let context = parse_command_line(this.root, args, this.version.length > 0) ! {
+            this.write_error(E.message, E.command)
+            return 2
+        }
+        let command = context.command
+
+        if context.version_asked {
+            this.out.write(this.root.name) _
+            if this.version.length > 0 {
+                this.out.write(" ") _
+                this.out.write(this.version) _
+            }
+            this.out.write("\n") _
+            return 0
+        }
+        if context.help_asked {
+            help_text_into(command, this.out, this.version, this.colors, this.help_width)
+            return 0
+        }
+
+        let handler = command.run
+        if !isset(handler) {
+            // A command that only holds other commands shows what they are
+            help_text_into(command, this.out, this.version, this.colors, this.help_width)
+            return command.commands.length > 0 ? 1 : 0
+        }
+
+        // Collect command chain from root down to `command` for before_run / after_run hooks
+        let chain = Array[Command]{}
+        let cur: ?Command = command
+        while isset(cur) {
+            chain.append(cur)
+            cur = cur.parent
+        }
+        // Reverse order (root -> ... -> command) for before_run
+        let idx = chain.length
+        while idx > 0 {
+            idx--
+            let c = chain.get(idx) ! break
+            let before = c.before_run
+            if isset(before) {
+                before(context) ! {
+                    this.write_error(E.message, E.command.length > 0 ? E.command : command.path())
+                    return 2
+                }
+            }
+        }
+
+        let exit_code: i32 = handler(context) ! {
+            this.write_error(E.message, E.command.length > 0 ? E.command : command.path())
+            // Run after_run hooks bottom-up even if the handler failed
+            this.run_after_hooks(chain, context, command)
+            return 2
+        }
+
+        if !this.run_after_hooks(chain, context, command) && exit_code == 0 {
+            return 2
+        }
+        return exit_code
+    }
+
+    fn run_after_hooks(chain: Array[Command], context: Context, command: Command) bool {
+        let ok = true
+        each chain as c {
+            let after = c.after_run
+            if isset(after) {
+                after(context) ! {
+                    this.write_error(E.message, E.command.length > 0 ? E.command : command.path())
+                    ok = false
+                }
+            }
+        }
+        return ok
+    }
+
+    /// Reads the command line without running anything, for a program that answers by itself.
+    + fn parse(args: Array[String]) Context !Error {
+        return parse_command_line(this.root, args, this.version.length > 0) !>
+    }
+
+    /// Returns the help text of the root command.
+    + fn help() String {
+        let out = ByteBuffer.new(512)
+        this.help_into(out)
+        return out.to_string()
+    }
+
+    /// Writes the help text of the root command directly into `out`.
+    + fn help_into(out: io.Writer) {
+        help_text_into(this.root, out, this.version, this.colors, this.help_width)
+    }
+
+    /// Adds a built-in `help [command...]` subcommand that prints help for the root or any nested subcommand.
+    + fn add_help_command(name: String ("help")) SELF {
+        let app = this
+        let cmd = Command.new(name, "Show help for a command")
+        cmd.argument("command", "Command path to show help for", false, true)
+        cmd.on_run(fn(ctx: Context) i32 !Error {
+            let target = app.root
+            each ctx.args("command") as part {
+                let sub = target.find(part)
+                if !isset(sub) : unknown_command(target, part)
+                target = sub
+            }
+            help_text_into(target, app.out, app.version, app.colors, app.help_width)
+            return 0
+        })
+        cmd.complete_argument("command", fn(words: Array[String]) Array[String] {
+            // Find the `help` command token, then walk subcommands after it (excluding the word being completed)
+            let i: uint = 1
+            while i + 1 < words.length {
+                let w = words.get(i++) ! ""
+                if w == name : break
+            }
+            let target = app.root
+            while i + 1 < words.length {
+                let w = words.get(i) ! ""
+                let sub = target.find(w)
+                if !isset(sub) : return .{}
+                target = sub
+                i++
+            }
+            let out = Array[String]{}
+            each target.commands as sub {
+                if !sub.hidden : out.append(sub.name)
+            }
+            return out
+        })
+        this.root.command(cmd)
+        return this
+    }
+
+    fn write(text: String) {
+        this.out.write(text) _
+        if !text.ends_with("\n") : this.out.write("\n") _
+    }
+
+    // An error the person who typed the command should read: what went wrong, then how the
+    // command is used — streamed directly to `this.errors`
+    fn write_error(message: String, command_path: String) {
+        let col = resolve_colors(this.colors, true)
+        this.errors.write(col ? "error: ".ansi.red(true) : "error: ") _
+        this.errors.write(message) _
+        this.errors.write("\n") _
+        let command = this.find_command(command_path)
+        if isset(command) {
+            this.errors.write("\n") _
+            this.errors.write(heading("Usage:", col)) _
+            this.errors.write("\n  ") _
+            command.usage_into(this.errors)
+            this.errors.write("\n\nRun '") _
+            command.path_into(this.errors)
+            this.errors.write(" --help' to see what it takes.\n") _
+        }
+    }
+
+    // The command a path such as `tool remote add` names
+    fn find_command(path: String) ?Command {
+        if path.length == 0 : return null
+        let names = path.split(" ")
+        let command = this.root
+        each names as name, index {
+            if index == 0 : continue
+            let sub = command.find(name)
+            if !isset(sub) : return command
+            command = sub
+        }
+        return command
+    }
+}
+
+fn complete_mode_name(mode: CompleteMode) String {
+    return match mode : String {
+        .default => "default"
+        .files => "files"
+        .directories => "directories"
+        .no_files => "no_files"
+    }
+}
+
+fn sanitize_completion_desc(text: String) String {
+    // Strip newlines/tabs so shell line-based tab completion output cannot be broken
+    return text.replace("\t", " ").replace("\r", " ").replace("\n", " ")
+}

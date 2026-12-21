@@ -1,0 +1,259 @@
+use cli
+use valk.core
+
+test "Version scoping and custom help/version handling" {
+    // App without version omits --version from help and completions, and rejects --version
+    let no_ver = cli.App.new("nov", "No version")
+    no_ver.colors = false
+    assert(!no_ver.help().contains("--version"))
+    assert(!no_ver.complete(.{ "nov", "--" }).contains("--version"))
+    let rejected = false
+    no_ver.parse(.{ "nov", "--version" }) ! { rejected = E is .unknown_flag }
+    assert(rejected)
+
+    // Subcommand can declare its own --version option even when root has a version
+    let app = cli.App.new("pkg", "Pkg", "2.0.0")
+    app.colors = false
+    let install = cli.Command.new("install", "Install package")
+    install.option("version", "V", "Version to install")
+    app.root.command(install)
+
+    let sub_ctx = app.parse(.{ "pkg", "install", "--version", "1.4.2" }) ! {
+        println(E.message)
+        assert(false)
+        return
+    }
+    assert(!sub_ctx.version_asked)
+    assert(sub_ctx.value("version") == "1.4.2")
+
+    // Subcommand without its own --version rejects --version
+    let other = cli.Command.new("list", "List")
+    app.root.command(other)
+    let sub_rejected = false
+    app.parse(.{ "pkg", "list", "--version" }) ! { sub_rejected = E is .unknown_flag }
+    assert(sub_rejected)
+
+    // `--help` short-circuits before rejecting subsequent unknown flags
+    let help_ctx = app.parse(.{ "pkg", "--help", "--not-a-real-flag" }) ! {
+        println(E.message)
+        assert(false)
+        return
+    }
+    assert(help_ctx.help_asked)
+
+    // `-- --help` and `-- --version` pass through to rest untouched
+    let passthrough = app.parse(.{ "pkg", "list", "--", "--help", "--version" }) ! {
+        println(E.message)
+        assert(false)
+        return
+    }
+    assert(!passthrough.help_asked && !passthrough.version_asked)
+    assert(passthrough.rest.length == 2)
+    assert((passthrough.rest.get(0) ! "") == "--help")
+    assert((passthrough.rest.get(1) ! "") == "--version")
+}
+
+synctest "Case-insensitive flag environment variables" {
+    let app = cli.App.new("tool")
+    app.root.flag("debug", "d", "Debug", "VALK_CLI_CASE_FLAG")
+
+    let truthy = Array[String]{ "1", "true", "TRUE", "True", "yes", "YES", "on", "ON", "  Yes  " }
+    each truthy as val {
+        core.setenv("VALK_CLI_CASE_FLAG", val) ! { assert(false) return }
+        let ctx = app.parse(.{ "tool" }) ! { assert(false) return }
+        assert(ctx.flag("debug"))
+    }
+
+    let falsy = Array[String]{ "0", "false", "FALSE", "no", "off", "" }
+    each falsy as val {
+        core.setenv("VALK_CLI_CASE_FLAG", val) ! { assert(false) return }
+        let ctx = app.parse(.{ "tool" }) ! { assert(false) return }
+        assert(!ctx.flag("debug"))
+    }
+
+    core.unsetenv("VALK_CLI_CASE_FLAG") ! { assert(false) return }
+}
+
+test "Malformed UTF-8 in short flags and bounded Levenshtein suggestions" {
+    let app = cli.App.new("tool")
+    app.root.flag("verbose", "v", "Verbose")
+    app.root.flag("id", "", "Identifier")
+    app.root.flag("to", "", "Target")
+    app.root.flag("größe", "", "Size")
+
+    // Truncated 2-byte UTF-8 sequence (0xC3 alone) must not panic or slice out of bounds
+    let trunc_buf = ByteBuffer.new(4)
+    trunc_buf.write_byte('-')
+    trunc_buf.write_byte(0xC3)
+    let trunc_failed = false
+    app.parse(.{ "tool", trunc_buf.to_string() }) ! { trunc_failed = E is .unknown_flag }
+    assert(trunc_failed)
+
+    // Invalid lead byte 0xC3 followed by ASCII 'v' degrades safely without OOB
+    let bad_seq = ByteBuffer.new(4)
+    bad_seq.write_byte('-')
+    bad_seq.write_byte(0xC3)
+    bad_seq.write_byte('v')
+    let bad_seq_failed = false
+    app.parse(.{ "tool", bad_seq.to_string() }) ! { bad_seq_failed = E is .unknown_flag }
+    assert(bad_seq_failed)
+
+    // 1-character unknown short flag `-x` must NOT suggest unrelated 2-letter `--id` or `--to`
+    let no_short_suggest = false
+    app.parse(.{ "tool", "-x" }) ! {
+        no_short_suggest = E is .unknown_flag && !E.message.contains("Did you mean")
+    }
+    assert(no_short_suggest)
+
+    // UTF-8 codepoint edit distance: `--grösse` -> `--größe` (1 edit)
+    let utf8_suggest = false
+    app.parse(.{ "tool", "--grösse" }) ! {
+        utf8_suggest = E is .unknown_flag && E.message.contains("Did you mean '--größe'")
+    }
+    assert(utf8_suggest)
+
+    // Very long untrusted flag (16KB) rejects cleanly with O(1) length precheck and no suggestion
+    let huge = ByteBuffer.new(16400)
+    huge.write("--")
+    let i: uint = 0
+    while i < 16384 {
+        huge.write_byte('a')
+        i++
+    }
+    let huge_failed = false
+    app.parse(.{ "tool", huge.to_string() }) ! {
+        huge_failed = E is .unknown_flag && !E.message.contains("Did you mean")
+    }
+    assert(huge_failed)
+}
+
+test "Command.validate catches definition errors" {
+    // Duplicate flag long name
+    let dup_flag = cli.Command.new("tool")
+    dup_flag.flag("verbose", "v").flag("verbose", "V")
+    let caught = false
+    dup_flag.validate() ! { caught = E is .usage && E.message.contains("duplicate flag") }
+    assert(caught)
+
+    // Duplicate short name across flag and option
+    let dup_short = cli.Command.new("tool")
+    dup_short.flag("verbose", "v").option("version-tag", "v")
+    caught = false
+    dup_short.validate() ! { caught = E is .usage && E.message.contains("duplicate short") }
+    assert(caught)
+
+    // Multi-character short name
+    let bad_short = cli.Command.new("tool")
+    bad_short.flag("verbose", "vb")
+    caught = false
+    bad_short.validate() ! { caught = E is .usage && E.message.contains("single character") }
+    assert(caught)
+
+    // Invalid long name containing `=`
+    let bad_long = cli.Command.new("tool")
+    bad_long.flag("foo=bar")
+    caught = false
+    bad_long.validate() ! { caught = E is .usage && E.message.contains("invalid character") }
+    assert(caught)
+
+    // Non-last variadic argument
+    let bad_var = cli.Command.new("tool")
+    bad_var.argument("files", "", false, true).argument("dest")
+    caught = false
+    bad_var.validate() ! { caught = E is .usage && E.message.contains("must come last") }
+    assert(caught)
+
+    // Required argument after optional argument
+    let bad_req = cli.Command.new("tool")
+    bad_req.argument("opt", "", false).argument("req", "", true)
+    caught = false
+    bad_req.validate() ! { caught = E is .usage && E.message.contains("cannot follow an optional") }
+    assert(caught)
+
+    // Option default not in choices
+    let bad_def = cli.Command.new("tool")
+    bad_def.add_option(cli.Option { long: "mode", default: "turbo", choices: .{ "fast", "slow" } })
+    caught = false
+    bad_def.validate() ! { caught = E is .usage && E.message.contains("default 'turbo'") }
+    assert(caught)
+
+    // Duplicate subcommand alias clash
+    let dup_alias = cli.Command.new("tool")
+    dup_alias.command(cli.Command.new("remove").alias("rm"))
+    dup_alias.command(cli.Command.new("rm"))
+    caught = false
+    dup_alias.validate() ! { caught = E is .usage && E.message.contains("clashes") }
+    assert(caught)
+
+    // Negatable flag clashing with explicit `no-*` flag
+    let neg_clash = cli.Command.new("tool")
+    neg_clash.add_flag(cli.Flag { long: "color", negatable: true })
+    neg_clash.add_flag(cli.Flag { long: "no-color" })
+    caught = false
+    neg_clash.validate() ! { caught = E is .usage && E.message.contains("clashes") }
+    assert(caught)
+
+    // Unknown conflict reference
+    let bad_conflict = cli.Command.new("tool")
+    bad_conflict.add_flag(cli.Flag { long: "json", conflicts: .{ "nonexistent" } })
+    caught = false
+    bad_conflict.validate() ! { caught = E is .usage && E.message.contains("unknown option") }
+    assert(caught)
+}
+
+test "App.run exit codes, writer capture, __complete dispatch, and edge cases" {
+    let app = cli.App.new("demo", "Demo app", "3.0.0")
+    app.colors = false
+    app.root.description = "Detailed app description."
+    let out = ByteBuffer.new(256)
+    let err = ByteBuffer.new(256)
+    app.out = out
+    app.errors = err
+
+    let sub = cli.Command.new("echo", "Echo text")
+    sub.option("prefix", "p", "Prefix")
+    sub.argument("msg", "Message", false)
+    sub.on_run(fn(ctx: cli.Context) i32 !cli.Error {
+        if ctx.arg("msg") == "boom" : throw .invalid_value("cannot echo boom", ctx.command.path())
+        app.out.write(ctx.value("prefix") + ctx.arg("msg") + "\n") _
+        return 0
+    })
+    app.root.command(sub)
+
+    // Bare parent with subcommands prints help and returns 1
+    assert(app.run(.{ "demo" }) == 1)
+    assert(out.to_string().contains("Detailed app description."))
+
+    // Empty args array does not crash
+    out.clear()
+    assert(app.run(.{}) == 1)
+
+    // Parse error writes to app.errors and returns 2
+    err.clear()
+    assert(app.run(.{ "demo", "--nope" }) == 2)
+    assert(err.to_string().contains("error: Unknown option '--nope'"))
+
+    // Handler error writes to app.errors and returns 2
+    err.clear()
+    assert(app.run(.{ "demo", "echo", "boom" }) == 2)
+    assert(err.to_string().contains("cannot echo boom"))
+
+    // `-o=val` and empty `--opt=` value
+    out.clear()
+    assert(app.run(.{ "demo", "echo", "-p=>>", "hi" }) == 0)
+    assert(out.to_string() == ">>hi\n")
+
+    let empty_opt = app.parse(.{ "demo", "echo", "--prefix=", "hi" }) ! { assert(false) return }
+    assert(empty_opt.has("prefix") && empty_opt.value("prefix") == "")
+
+    // `__complete` and `__complete_desc` dispatch via App.run
+    out.clear()
+    assert(app.run(.{ "demo", "__complete", "demo", "" }) == 0)
+    assert(out.to_string().contains("echo\n"))
+
+    out.clear()
+    assert(app.run(.{ "demo", "__complete_desc", "demo", "" }) == 0)
+    let desc_out = out.to_string()
+    assert(desc_out.starts_with("default\n"))
+    assert(desc_out.contains("echo\tEcho text\n"))
+}

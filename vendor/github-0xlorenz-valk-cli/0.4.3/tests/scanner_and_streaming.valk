@@ -1,0 +1,131 @@
+use cli
+
+test "Zero-allocation cli.Scanner tokenization" {
+    let argv = Array[String]{
+        "tool",
+        "--verbose",
+        "--output=out.txt",
+        "--empty=",
+        "-vq",
+        "-ofile.txt",
+        "-f=json",
+        "-k", "val",
+        "-5",
+        "-",
+        "pos1",
+        "--",
+        "--not-a-flag",
+        "-x"
+    }
+
+    let scan = cli.Scanner.new(argv)
+    let tokens = Array[String]{}
+
+    while true {
+        let tok = scan.next() ?? break
+        match tok {
+            .long(name) => {
+                if name == "verbose" {
+                    scan.reject_inline_value() ! { assert(false) return }
+                    tokens.append("L:verbose")
+                } else if name == "output" {
+                    let iv = scan.inline_value() ?? ""
+                    assert(iv == "out.txt")
+                    let v = scan.value() ! { assert(false) return }
+                    tokens.append("L:output=" + v)
+                } else if name == "empty" {
+                    let v = scan.value() ! { assert(false) return }
+                    tokens.append("L:empty=" + v)
+                }
+            }
+            .short(ch) => {
+                if ch == "v" || ch == "q" {
+                    tokens.append("S:" + ch)
+                } else {
+                    let v = scan.value() ! { assert(false) return }
+                    tokens.append("S:" + ch + "=" + v)
+                }
+            }
+            .positional(val) => {
+                tokens.append("P:" + val)
+            }
+            .double_dash => {
+                assert(scan.after_double_dash())
+                tokens.append("--")
+            }
+        }
+    }
+
+    assert(scan.remaining() == 0)
+    assert(tokens.join("|") == "L:verbose|L:output=out.txt|L:empty=|S:v|S:q|S:o=file.txt|S:f=json|S:k=val|P:-5|P:-|P:pos1|--|P:--not-a-flag|P:-x")
+}
+
+test "cli.Scanner reset, digit_flags, UTF-8, and error handling" {
+    let scan = cli.Scanner.new(.{ "tool", "-1" }, 1, true)
+    let t1 = scan.next() ?? .double_dash
+    assert(t1 is .short)
+
+    // Reuse scanner via reset() for UTF-8 cluster
+    scan.reset(.{ "tool", "-éz", "--flag=bad" })
+    let u1 = scan.next() ?? .double_dash
+    let u2 = scan.next() ?? .double_dash
+    let u3 = scan.next() ?? .double_dash
+    assert(u1 is .short)
+    assert(u2 is .short)
+    assert(u3 is .long)
+    let rej = false
+    scan.reject_inline_value("tool") ! { rej = E is .usage && E.command == "tool" }
+    assert(rej)
+
+    // Missing value on --opt and -o
+    scan.reset(.{ "tool", "--opt" })
+    scan.next()
+    let mv_long = false
+    scan.value("tool") ! { mv_long = E is .missing_value && E.message.contains("--opt") }
+    assert(mv_long)
+
+    scan.reset(.{ "tool", "-o" })
+    scan.next()
+    let mv_short = false
+    scan.value("tool") ! { mv_short = E is .missing_value && E.message.contains("-o") }
+    assert(mv_short)
+}
+
+test "Streaming *_into writer APIs match String APIs" {
+    let app = cli.App.new("my-tool", "Streaming test", "1.0.0")
+    app.colors = false
+    app.root.flag("verbose", "v", "Verbose", "", true)
+    let sub = cli.Command.new("deploy", "Deploy service")
+    sub.argument("target", "Target", true)
+    app.root.command(sub)
+
+    let path_buf = ByteBuffer.new(32)
+    sub.path_into(path_buf)
+    assert(path_buf.to_string() == sub.path())
+
+    let usage_buf = ByteBuffer.new(64)
+    sub.usage_into(usage_buf)
+    assert(usage_buf.to_string() == sub.usage())
+
+    let help_buf = ByteBuffer.new(512)
+    app.help_into(help_buf)
+    assert(help_buf.to_string() == app.help())
+
+    let sub_help_buf = ByteBuffer.new(512)
+    cli.help_text_into(sub, sub_help_buf)
+    assert(sub_help_buf.to_string() == cli.help_text(sub))
+
+    let bash_buf = ByteBuffer.new(512)
+    app.completion_script_into(cli.Shell.bash, bash_buf)
+    assert(bash_buf.to_string() == app.completion_script(cli.Shell.bash))
+
+    let pwsh_buf = ByteBuffer.new(512)
+    app.completion_script_for_into("powershell", pwsh_buf) ! { assert(false) return }
+    let pwsh_str = app.completion_script_for("pwsh") ! { assert(false) return }
+    assert(pwsh_buf.to_string() == pwsh_str)
+    assert(pwsh_str.contains("Register-ArgumentCompleter"))
+
+    let bad_shell = false
+    app.completion_script_for("csh") ! { bad_shell = E is .invalid_value }
+    assert(bad_shell)
+}

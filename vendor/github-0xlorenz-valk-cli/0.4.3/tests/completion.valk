@@ -46,7 +46,7 @@ test "Completing commands" {
     // A prefix narrows them
     let narrowed = app.complete(line(.{ "re" }))
     assert(narrowed.length == 1)
-    assert((narrowed.get(0) !? "") == "remote")
+    assert((narrowed.get(0) ! "") == "remote")
 
     // Commands under a command
     let under = app.complete(line(.{ "remote", "" }))
@@ -73,7 +73,7 @@ test "Completing options" {
     // A prefix narrows them
     let narrowed = app.complete(line(.{ "--qu" }))
     assert(narrowed.length == 1)
-    assert((narrowed.get(0) !? "") == "--quiet")
+    assert((narrowed.get(0) ! "") == "--quiet")
 
     // A single dash offers the short forms as well
     let dash = app.complete(line(.{ "-" }))
@@ -109,7 +109,7 @@ test "Completing the value of an option" {
     assert(joined.contains("--branch=main"))
     let joined_prefix = app.complete(line(.{ "remote", "add", "--branch=n" }))
     assert(joined_prefix.length == 1)
-    assert((joined_prefix.get(0) !? "") == "--branch=next")
+    assert((joined_prefix.get(0) ! "") == "--branch=next")
 
     // A switch takes no value, so the word after it is a command or an argument again
     let after_flag = app.complete(line(.{ "add", "--all", "" }))
@@ -171,4 +171,93 @@ test "Completing global options under a subcommand" {
     // Options that are not global stay with their command
     assert(!sub_options.contains("--quiet"))
     assert(app.complete(line(.{ "add", "-" })).contains("-v"))
+}
+
+test "Completing with global flags before subcommands, UTF-8 shorts, and attached short values" {
+    let app = completing_app()
+    app.root.flag("verbose", "v", "Say more", "", true)
+    app.root.add_option(cli.Option { long: "env", short: "é", choices: .{ "dev", "prod" }, global: true })
+
+    // Global flag before subcommand still resolves subcommand and its subcommands/arguments
+    assert(app.complete(line(.{ "-v", "remote", "" })).contains("add"))
+    assert(app.complete(line(.{ "--config", "custom.json", "remote", "" })).contains("add"))
+    assert(app.complete(line(.{ "-c", "custom.json", "add", "" })).contains("one.txt"))
+
+    // Multi-byte UTF-8 short option awaits its value properly
+    let utf8_vals = app.complete(line(.{ "-é", "" }))
+    assert(utf8_vals.contains("dev"))
+    assert(utf8_vals.contains("prod"))
+    let grouped_utf8 = app.complete(line(.{ "-vé", "p" }))
+    assert(grouped_utf8.length == 1 && (grouped_utf8.get(0) ! "") == "prod")
+
+    // Attached short value `-bmain` must NOT treat trailing 'n' as `-n` awaiting a value
+    // and must NOT corrupt argument indexing
+    let after_attached = app.complete(line(.{ "remote", "add", "-bmain", "" }))
+    assert(!after_attached.contains("origin"))
+    assert(!after_attached.contains("upstream"))
+
+    // Argument completion still works after `-bmain`
+    let app2 = cli.App.new("vcs", "", "1.0.0")
+    let sub = cli.Command.new("push", "Push")
+    sub.add_option(cli.Option { long: "branch", short: "b" })
+    sub.add_option(cli.Option { long: "name", short: "n", choices: .{ "wrong" } })
+    sub.add_argument(cli.Argument { name: "remote", choices: .{ "origin", "upstream" } })
+    app2.root.command(sub)
+    let arg_after_attached = app2.complete(.{ "vcs", "push", "-bmain", "" })
+    assert(arg_after_attached.contains("origin"))
+    assert(!arg_after_attached.contains("wrong"))
+}
+
+test "Completion descriptions, directives, and shell script sanitization" {
+    let app = cli.App.new("vcs", "VCS", "1.0.0")
+    let build = cli.Command.new("build", "Compile project")
+    build.add_option(cli.Option {
+        long: "out-dir"
+        short: "d"
+        help: "Output directory"
+        complete_mode: cli.CompleteMode.directories
+    })
+    build.add_option(cli.Option {
+        long: "mode"
+        help: "Build mode"
+        choices: .{ "debug", "release" }
+        complete_mode: cli.CompleteMode.no_files
+    })
+    app.root.command(build)
+
+    // Subcommand completion carries descriptions
+    let root_res = app.complete_result(.{ "vcs", "" })
+    assert(root_res.items.length == 1)
+    let first_item = root_res.items.get(0) ! { assert(false) return }
+    assert(first_item.value == "build")
+    assert(first_item.description == "Compile project")
+
+    // Option completion carries CompleteMode directive
+    let dir_res = app.complete_result(.{ "vcs", "build", "--out-dir", "" })
+    assert(dir_res.mode == cli.CompleteMode.directories)
+
+    let mode_res = app.complete_result(.{ "vcs", "build", "--mode", "" })
+    assert(mode_res.mode == cli.CompleteMode.no_files)
+    assert(mode_res.items.length == 2)
+
+    // Dangerous program names are strictly sanitized in function names and single-quoted in scripts
+    let dangerous = cli.App.new("my tool$(id);'x'", "Test", "1.0")
+    let bash = dangerous.completion_script(cli.Shell.bash)
+    assert(bash.contains("_my_tool__id___x__complete()"))
+    assert(bash.contains("'my tool$(id);'\\''x'\\'''"))
+    assert(!bash.contains("COMPREPLY=($("))
+    assert(bash.contains("while IFS= read -r line; do"))
+
+    let zsh = dangerous.completion_script(cli.Shell.zsh)
+    assert(zsh.contains("_my_tool__id___x__complete()"))
+    assert(zsh.contains("'my tool$(id);'\\''x'\\'''"))
+
+    let fish = dangerous.completion_script(cli.Shell.fish)
+    assert(fish.contains("function __my_tool__id___x__complete"))
+    assert(fish.contains("'my tool$(id);\\'x\\''"))
+    assert(fish.contains("__fish_complete_path"))
+    assert(fish.contains("__fish_complete_directories"))
+
+    let pwsh = dangerous.completion_script_for("powershell") ! { assert(false) return }
+    assert(pwsh.contains("'my tool$(id);''x'''"))
 }

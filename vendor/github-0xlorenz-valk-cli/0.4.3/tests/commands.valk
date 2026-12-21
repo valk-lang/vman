@@ -111,11 +111,11 @@ synctest "Help text" {
     assert(text.contains("Version 2.0.0"))
 
     // A subcommand shows its own arguments and options
-    let remote_add = app.root.find("remote") ?! {
+    let remote_add = app.root.find("remote") ?? {
         assert(false)
         return
     }
-    let sub = remote_add.find("add") ?! {
+    let sub = remote_add.find("add") ?? {
         assert(false)
         return
     }

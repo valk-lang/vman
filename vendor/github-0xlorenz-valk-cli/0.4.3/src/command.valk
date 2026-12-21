@@ -1,0 +1,596 @@
+use valk.io
+
+/// Maximum subcommand nesting depth allowed during validation to prevent cycles or stack overflow.
+global MAX_COMMAND_DEPTH: uint (64)
+
+/// One command: its options, its arguments, what it does, and the commands under it.
+///
+/// A program is a tree of these. The root command is the program itself, and a subcommand is a
+/// command of its own with a name, its own options and possibly commands under it again.
+///
+/// ```valk
+/// let build = cli.Command.new("build", "Compile the project")
+/// build.flag("release", "r", "Build with optimizations")
+/// build.option("output", "o", "Where to write the binary", "./app")
+/// build.argument("target", "What to build", false)
+/// build.on_run(fn(ctx: cli.Context) i32 !cli.Error {
+///     println("building " + ctx.arg("target", "everything"))
+///     return 0
+/// })
+/// ```
++ class Command {
+    /// The name as it is typed.
+    + name: String
+    /// One line, shown in the list of commands.
+    + summary: String ("")
+    /// The longer text, shown under the usage line of this command's help.
+    + description: String ("")
+    /// Example invocations, shown under `Examples:` in this command's help.
+    + examples: String ("")
+    /// Additional text shown at the bottom of this command's help.
+    + footer: String ("")
+    /// Whether this command is hidden from help text, completions, and typo suggestions.
+    + hidden: bool (false)
+    /// What the command does, returning the exit code of the program. A command without one
+    /// prints its help.
+    + run: ?fn(Context)(i32 !Error) (null)
+    /// Optional hook run before the command handler (and inherited by subcommands, run top-down).
+    + before_run: ?fn(Context)(!Error) (null)
+    /// Optional hook run after the command handler (and inherited by subcommands, run bottom-up).
+    + after_run: ?fn(Context)(!Error) (null)
+    /// Alternate names accepted for this command.
+    ~ aliases: Array[String] (.{})
+    /// The switches of this command.
+    ~ flags: Array[Flag] (.{})
+    /// The options of this command.
+    ~ options: Array[Option] (.{})
+    /// The arguments of this command, in the order they are read.
+    ~ arguments: Array[Argument] (.{})
+    /// The commands under this one.
+    ~ commands: Array[Command] (.{})
+    /// The command this one sits under, or null for the root.
+    ~ parent: ?Command (null)
+
+    /// Creates a command.
+    + static fn new(name: String, summary: String ("")) Command {
+        return Command { name: name, summary: summary }
+    }
+
+    /// Adds a switch, which is either given or not.
+    ///
+    /// A `global` one is accepted by the commands under this one too, before or after their
+    /// name: `tool -v remote add` and `tool remote add -v`. They cannot have an option of the
+    /// same name.
+    + fn flag(long: String, short: String (""), help: String (""), env: String (""), global: bool (false)) SELF {
+        this.flags.append(Flag { long: long, short: short, help: help, env: env, global: global })
+        return this
+    }
+
+    /// Adds a switch from a `Flag` struct, allowing named fields for readability.
+    ///
+    /// ```valk
+    /// cmd.add_flag(cli.Flag { long: "verbose", short: "v", help: "Say more", global: true })
+    /// ```
+    + fn add_flag(flag: Flag) SELF {
+        this.flags.append(flag)
+        return this
+    }
+
+    /// Adds an option that takes a value. A `global` one is accepted by the commands under this
+    /// one too, as `flag` describes.
+    + fn option(long: String, short: String (""), help: String (""), default: String (""), placeholder: String ("value"), env: String (""), required: bool (false), repeated: bool (false), choices: Array[String] (.{}), global: bool (false)) SELF {
+        this.options.append(Option {
+            long: long
+            short: short
+            help: help
+            default: default
+            placeholder: placeholder
+            env: env
+            required: required
+            repeated: repeated
+            choices: choices
+            global: global
+        })
+        return this
+    }
+
+    /// Adds an option from an `Option` struct, allowing named fields for readability.
+    ///
+    /// ```valk
+    /// cmd.add_option(cli.Option {
+    ///     long: "mode"
+    ///     short: "m"
+    ///     help: "How to run"
+    ///     default: "fast"
+    ///     choices: .{ "fast", "slow" }
+    /// })
+    /// ```
+    + fn add_option(option: Option) SELF {
+        this.options.append(option)
+        return this
+    }
+
+    /// Adds an argument. A variadic one takes everything that is left and must come last.
+    + fn argument(name: String, help: String (""), required: bool (false), variadic: bool (false)) SELF {
+        this.arguments.append(Argument { name: name, help: help, required: required, variadic: variadic })
+        return this
+    }
+
+    /// Adds an argument from an `Argument` struct, allowing named fields for defaults, choices, env, and validators.
+    + fn add_argument(argument: Argument) SELF {
+        this.arguments.append(argument)
+        return this
+    }
+
+    /// Adds an alias for this command, e.g. `remove.alias("rm")`.
+    + fn alias(name: String) SELF {
+        this.aliases.append(name)
+        return this
+    }
+
+    /// Adds multiple aliases for this command.
+    + fn with_aliases(names: Array[String]) SELF {
+        this.aliases.append_many(names)
+        return this
+    }
+
+    /// Adds a command under this one.
+    + fn command(sub: Command) SELF {
+        sub.parent = this
+        this.commands.append(sub)
+        return this
+    }
+
+    /// Sets what the command does. It returns the exit code of the program.
+    + fn on_run(handler: fn(Context)(i32 !Error)) SELF {
+        this.run = handler
+        return this
+    }
+
+    /// Sets a hook that runs before this command's handler (and before any subcommand under it).
+    + fn on_before_run(handler: fn(Context)(!Error)) SELF {
+        this.before_run = handler
+        return this
+    }
+
+    /// Sets a hook that runs after this command's handler (and after any subcommand under it).
+    + fn on_after_run(handler: fn(Context)(!Error)) SELF {
+        this.after_run = handler
+        return this
+    }
+
+    /// Says what a shell should offer as the value of an option.
+    ///
+    /// The function is given the words typed so far and returns the candidates. An option with
+    /// `choices` needs none of this: those are offered as they are.
+    ///
+    /// ```valk
+    /// deploy.option("environment", "e", "Where to deploy to")
+    /// deploy.complete_option("environment", fn(words: Array[String]) Array[String] {
+    ///     return read_environments_from_the_config()
+    /// })
+    /// ```
+    + fn complete_option(long: String, values: fn(Array[String])(Array[String])) SELF {
+        let option = this.find_option(long)
+        if isset(option) : option.complete = values
+        return this
+    }
+
+    /// Says what a shell should offer for an argument, the way `complete_option` does.
+    + fn complete_argument(name: String, values: fn(Array[String])(Array[String])) SELF {
+        each this.arguments as argument {
+            if argument.name == name : argument.complete = values
+        }
+        return this
+    }
+
+    /// Returns the subcommand with this name or alias, or null.
+    + fn find(name: String) ?Command {
+        each this.commands as sub {
+            if sub.name == name : return sub
+            each sub.aliases as a {
+                if a == name : return sub
+            }
+        }
+        return null
+    }
+
+    /// Returns the argument with this name, or null.
+    + fn find_argument(name: String) ?Argument {
+        each this.arguments as argument {
+            if argument.name == name : return argument
+        }
+        return null
+    }
+
+    /// Returns the option with this long name, or null; a global option of a command above
+    /// this one counts too. Zero-allocation traversal.
+    + fn find_option(long: String) ?Option {
+        each this.options as option {
+            if option.long == long : return option
+        }
+        let above = this.parent
+        while isset(above) {
+            each above.options as option {
+                if option.global && option.long == long : return option
+            }
+            above = above.parent
+        }
+        return null
+    }
+
+    /// Returns the switch with this long name, or null; a global switch of a command above this
+    /// one counts too. Zero-allocation traversal.
+    + fn find_flag(long: String) ?Flag {
+        each this.flags as flag {
+            if flag.long == long : return flag
+        }
+        let above = this.parent
+        while isset(above) {
+            each above.flags as flag {
+                if flag.global && flag.long == long : return flag
+            }
+            above = above.parent
+        }
+        return null
+    }
+
+    // The same, by the single letter form (zero-allocation)
+    fn find_short_option(short: String) ?Option {
+        if short.length == 0 : return null
+        each this.options as option {
+            if option.short.length > 0 && option.short == short : return option
+        }
+        let above = this.parent
+        while isset(above) {
+            each above.options as option {
+                if option.global && option.short.length > 0 && option.short == short : return option
+            }
+            above = above.parent
+        }
+        return null
+    }
+
+    fn find_short_flag(short: String) ?Flag {
+        if short.length == 0 : return null
+        each this.flags as flag {
+            if flag.short.length > 0 && flag.short == short : return flag
+        }
+        let above = this.parent
+        while isset(above) {
+            each above.flags as flag {
+                if flag.global && flag.short.length > 0 && flag.short == short : return flag
+            }
+            above = above.parent
+        }
+        return null
+    }
+
+    // Zero-allocation check for whether any visible option or flag exists on this command or ancestors
+    fn has_visible_options() bool {
+        each this.flags as flag {
+            if !flag.hidden : return true
+        }
+        each this.options as option {
+            if !option.hidden : return true
+        }
+        let above = this.parent
+        while isset(above) {
+            each above.flags as flag {
+                if flag.global && !flag.hidden : return true
+            }
+            each above.options as option {
+                if option.global && !option.hidden : return true
+            }
+            above = above.parent
+        }
+        return false
+    }
+
+    // Zero-allocation check for whether any visible subcommand exists
+    fn has_visible_commands() bool {
+        each this.commands as sub {
+            if !sub.hidden : return true
+        }
+        return false
+    }
+
+    // The inherited global switches/options of ancestor commands (used by help rendering)
+    fn inherited_flags() Array[Flag] {
+        let found = Array[Flag]{}
+        let above = this.parent
+        while isset(above) {
+            each above.flags as flag {
+                if flag.global : found.append(flag)
+            }
+            above = above.parent
+        }
+        return found
+    }
+
+    fn inherited_options() Array[Option] {
+        let found = Array[Option]{}
+        let above = this.parent
+        while isset(above) {
+            each above.options as option {
+                if option.global : found.append(option)
+            }
+            above = above.parent
+        }
+        return found
+    }
+
+    /// Validates this command and all subcommands under it for definition errors:
+    /// duplicate flag/option/subcommand/argument names, global option conflicts, invalid short
+    /// letters, variadic or required argument ordering, defaults outside `choices`, and
+    /// excessive nesting depth.
+    + fn validate() !Error {
+        this.validate_depth(0) !>
+    }
+
+    fn validate_depth(depth: uint) !Error {
+        if depth > MAX_COMMAND_DEPTH {
+            throw .usage("Command tree exceeds maximum depth of %{MAX_COMMAND_DEPTH}", this.path())
+        }
+        if this.name.length == 0 {
+            throw .usage("Command name cannot be empty", this.path())
+        }
+
+        // Validate own flags
+        each this.flags as flag, i {
+            validate_long_name(flag.long, this.path()) !>
+            validate_short_name(flag.short, flag.long, this.path()) !>
+
+            // Check against inherited globals
+            this.check_global_conflict("--" + flag.long, flag.short.length > 0 ? "-" + flag.short : "") !>
+            if flag.negatable {
+                this.check_global_conflict("--no-" + flag.long, "") !>
+            }
+
+            // Check duplicates within own flags (only earlier indices to avoid double checking)
+            let j: uint = 0
+            while j < i {
+                let other = this.flags.get(j) ! break
+                if other.long == flag.long {
+                    throw .usage("'" + this.path() + "' declares duplicate flag --" + flag.long, this.path())
+                }
+                if flag.short.length > 0 && other.short == flag.short {
+                    throw .usage("'" + this.path() + "' declares duplicate short flag -" + flag.short, this.path())
+                }
+                if flag.negatable && other.long == "no-" + flag.long {
+                    throw .usage("'" + this.path() + "' declares negatable flag --" + flag.long + ", which clashes with --" + other.long, this.path())
+                }
+                if other.negatable && flag.long == "no-" + other.long {
+                    throw .usage("'" + this.path() + "' declares --" + flag.long + ", which clashes with negatable flag --" + other.long, this.path())
+                }
+                j++
+            }
+        }
+
+        // Validate own options
+        each this.options as option, i {
+            validate_long_name(option.long, this.path()) !>
+            validate_short_name(option.short, option.long, this.path()) !>
+
+            if option.choices.length > 0 && option.default.length > 0 && !option.choices.contains(option.default) {
+                throw .usage("'" + this.path() + "' option --" + option.long + " default '" + option.default + "' is not one of " + option.choices.join(", "), this.path())
+            }
+
+            // Check against inherited globals
+            this.check_global_conflict("--" + option.long, option.short.length > 0 ? "-" + option.short : "") !>
+
+            // Check against own flags
+            each this.flags as flag {
+                if flag.long == option.long {
+                    throw .usage("'" + this.path() + "' declares duplicate option/flag --" + option.long, this.path())
+                }
+                if option.short.length > 0 && flag.short == option.short {
+                    throw .usage("'" + this.path() + "' declares duplicate short option/flag -" + option.short, this.path())
+                }
+                if flag.negatable && option.long == "no-" + flag.long {
+                    throw .usage("'" + this.path() + "' declares --" + option.long + ", which clashes with negatable flag --" + flag.long, this.path())
+                }
+            }
+
+            // Check against earlier own options
+            let j: uint = 0
+            while j < i {
+                let other = this.options.get(j) ! break
+                if other.long == option.long {
+                    throw .usage("'" + this.path() + "' declares duplicate option --" + option.long, this.path())
+                }
+                if option.short.length > 0 && other.short == option.short {
+                    throw .usage("'" + this.path() + "' declares duplicate short option -" + option.short, this.path())
+                }
+                j++
+            }
+        }
+
+        // Validate conflicts / requires references on own flags and options
+        each this.flags as flag {
+            this.validate_constraints(flag.long, flag.conflicts, flag.requires) !>
+        }
+        each this.options as option {
+            this.validate_constraints(option.long, option.conflicts, option.requires) !>
+        }
+
+        // Validate arguments: non-empty unique names, variadic only last, required before optional, default in choices
+        let seen_optional = false
+        each this.arguments as arg, i {
+            if arg.name.length == 0 {
+                throw .usage("'" + this.path() + "' has an argument with an empty name", this.path())
+            }
+            if arg.variadic && i + 1 < this.arguments.length {
+                throw .usage("'" + this.path() + "' variadic argument <" + arg.name + "> must come last", this.path())
+            }
+            if arg.required && seen_optional {
+                throw .usage("'" + this.path() + "' required argument <" + arg.name + "> cannot follow an optional argument", this.path())
+            }
+            if !arg.required : seen_optional = true
+            if arg.choices.length > 0 && arg.default.length > 0 && !arg.choices.contains(arg.default) {
+                throw .usage("'" + this.path() + "' argument <" + arg.name + "> default '" + arg.default + "' is not one of " + arg.choices.join(", "), this.path())
+            }
+            let j: uint = 0
+            while j < i {
+                let other = this.arguments.get(j) ! break
+                if other.name == arg.name {
+                    throw .usage("'" + this.path() + "' declares duplicate argument <" + arg.name + ">", this.path())
+                }
+                j++
+            }
+        }
+
+        // Validate subcommands: duplicate names and aliases
+        each this.commands as sub, i {
+            // Validate sub's own aliases don't collide with its name or each other
+            each sub.aliases as a, ai {
+                if a.length == 0 {
+                    throw .usage("'" + sub.path() + "' has an empty alias", this.path())
+                }
+                if a == sub.name {
+                    throw .usage("'" + sub.path() + "' alias '" + a + "' matches its own name", this.path())
+                }
+                let aj: uint = 0
+                while aj < ai {
+                    let other_a = sub.aliases.get(aj) ! break
+                    if other_a == a {
+                        throw .usage("'" + sub.path() + "' declares duplicate alias '" + a + "'", this.path())
+                    }
+                    aj++
+                }
+            }
+            // Check against earlier subcommands' names and aliases
+            let j: uint = 0
+            while j < i {
+                let other = this.commands.get(j) ! break
+                if other.name == sub.name {
+                    throw .usage("'" + this.path() + "' declares duplicate command '" + sub.name + "'", this.path())
+                }
+                if other.aliases.contains(sub.name) {
+                    throw .usage("'" + this.path() + "' command '" + sub.name + "' clashes with an alias of '" + other.name + "'", this.path())
+                }
+                each sub.aliases as a {
+                    if other.name == a || other.aliases.contains(a) {
+                        throw .usage("'" + this.path() + "' alias '" + a + "' of '" + sub.name + "' clashes with '" + other.name + "'", this.path())
+                    }
+                }
+                j++
+            }
+            sub.validate_depth(depth + 1) !>
+        }
+    }
+
+    // Zero-allocation check against inherited global flags and options on ancestor commands
+    fn validate_constraints(owner: String, conflicts: Array[String], requires: Array[String]) !Error {
+        each conflicts as target {
+            if target == owner {
+                throw .usage("'" + this.path() + "' option --" + owner + " cannot conflict with itself", this.path())
+            }
+            if !isset(this.find_flag(target)) && !isset(this.find_option(target)) {
+                throw .usage("'" + this.path() + "' option --" + owner + " conflicts with unknown option --" + target, this.path())
+            }
+        }
+        each requires as target {
+            if target == owner {
+                throw .usage("'" + this.path() + "' option --" + owner + " cannot require itself", this.path())
+            }
+            if !isset(this.find_flag(target)) && !isset(this.find_option(target)) {
+                throw .usage("'" + this.path() + "' option --" + owner + " requires unknown option --" + target, this.path())
+            }
+        }
+    }
+
+    fn check_global_conflict(long_flag: String, short_flag: String) !Error {
+        let above = this.parent
+        while isset(above) {
+            each above.flags as g {
+                if !g.global : continue
+                if "--" + g.long == long_flag {
+                    throw .usage("'" + this.path() + "' declares " + long_flag + ", which the global option --" + g.long + " already uses", this.path())
+                }
+                if g.negatable && "--no-" + g.long == long_flag {
+                    throw .usage("'" + this.path() + "' declares " + long_flag + ", which the global option --" + g.long + " already uses", this.path())
+                }
+                if short_flag.length > 0 && g.short.length > 0 && "-" + g.short == short_flag {
+                    throw .usage("'" + this.path() + "' declares " + short_flag + ", which the global option --" + g.long + " already uses", this.path())
+                }
+            }
+            each above.options as g {
+                if !g.global : continue
+                if "--" + g.long == long_flag {
+                    throw .usage("'" + this.path() + "' declares " + long_flag + ", which the global option --" + g.long + " already uses", this.path())
+                }
+                if short_flag.length > 0 && g.short.length > 0 && "-" + g.short == short_flag {
+                    throw .usage("'" + this.path() + "' declares " + short_flag + ", which the global option --" + g.long + " already uses", this.path())
+                }
+            }
+            above = above.parent
+        }
+    }
+
+    /// Writes the full command path (e.g. `mytool remote add`) directly to `out`.
+    + fn path_into(out: io.Writer) {
+        let parent = this.parent
+        if isset(parent) {
+            parent.path_into(out)
+            out.write(" ") _
+        }
+        out.write(this.name) _
+    }
+
+    /// Returns the names of this command and the ones above it: `mytool remote add`.
+    + fn path() String {
+        let parent = this.parent
+        if !isset(parent) : return this.name
+        let out = ByteBuffer.new(32)
+        this.path_into(out)
+        return out.to_string()
+    }
+
+    /// Writes the `Usage:` line of this command directly to `out`.
+    + fn usage_into(out: io.Writer) {
+        this.path_into(out)
+        if this.has_visible_options() : out.write(" [options]") _
+        if this.has_visible_commands() : out.write(this.arguments.length > 0 ? " [command]" : " <command>") _
+        each this.arguments as argument {
+            out.write(argument.required ? " <" : " [") _
+            out.write(argument.name) _
+            if argument.variadic : out.write("...") _
+            out.write(argument.required ? ">" : "]") _
+        }
+    }
+
+    /// Returns the `Usage:` line of this command.
+    + fn usage() String {
+        let out = ByteBuffer.new(64)
+        this.usage_into(out)
+        return out.to_string()
+    }
+}
+
+fn validate_long_name(long: String, cmd_path: String) !Error {
+    if long.length == 0 {
+        throw .usage("'" + cmd_path + "' has an option or flag with an empty long name", cmd_path)
+    }
+    if long[0] == '-' {
+        throw .usage("'" + cmd_path + "' option name '" + long + "' must not start with '-'", cmd_path)
+    }
+    let i: uint = 0
+    while i < long.length {
+        let b = long[i]
+        if b == '=' || b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+            throw .usage("'" + cmd_path + "' option name '" + long + "' contains an invalid character", cmd_path)
+        }
+        i++
+    }
+}
+
+fn validate_short_name(short: String, long: String, cmd_path: String) !Error {
+    if short.length == 0 : return
+    if short.utf8.length != 1 {
+        throw .usage("'" + cmd_path + "' short name '" + short + "' for --" + long + " must be a single character", cmd_path)
+    }
+    if short == "-" || short == "=" || short == " " || short == "\t" || short == "\n" || short == "\r" {
+        throw .usage("'" + cmd_path + "' short name '" + short + "' for --" + long + " is invalid", cmd_path)
+    }
+}

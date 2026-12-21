@@ -1,0 +1,296 @@
+use valk.io
+
+/// The shells that can be taught to complete a program.
++ enum Shell {
+    bash
+    zsh
+    fish
+}
+
+extend App {
+    /// Returns the script that teaches `shell` to complete this program.
+    ///
+    /// The script is a few lines that ask the program itself what to offer, so it never has to
+    /// be written again when a command or an option is added.
+    ///
+    /// ```sh
+    /// mytool completion bash > /etc/bash_completion.d/mytool     # or source it from .bashrc
+    /// mytool completion zsh  > ~/.zfunc/_mytool
+    /// mytool completion fish > ~/.config/fish/completions/mytool.fish
+    /// ```
+    + fn completion_script(shell: Shell) String {
+        let out = ByteBuffer.new(512)
+        this.completion_script_into(shell, out)
+        return out.to_string()
+    }
+
+    /// Writes the completion script for `shell` directly into `out`.
+    + fn completion_script_into(shell: Shell, out: io.Writer) {
+        let program = this.root.name
+        let safe = shell_identifier(program)
+
+        if shell == Shell.zsh {
+            write_zsh_completion(out, program, safe)
+            return
+        }
+        if shell == Shell.fish {
+            write_fish_completion(out, program, safe)
+            return
+        }
+        write_bash_completion(out, program, safe)
+    }
+
+    /// Returns the completion script for a shell by name (`"bash"`, `"zsh"`, `"fish"`, or `"powershell"` / `"pwsh"`).
+    + fn completion_script_for(shell: String) String !Error {
+        let out = ByteBuffer.new(512)
+        this.completion_script_for_into(shell, out) !>
+        return out.to_string()
+    }
+
+    /// Writes the completion script for a shell by name (`"bash"`, `"zsh"`, `"fish"`, or `"powershell"` / `"pwsh"`) into `out`.
+    + fn completion_script_for_into(shell: String, out: io.Writer) !Error {
+        let lower = shell.lower()
+        if lower == "bash" {
+            this.completion_script_into(Shell.bash, out)
+            return
+        }
+        if lower == "zsh" {
+            this.completion_script_into(Shell.zsh, out)
+            return
+        }
+        if lower == "fish" {
+            this.completion_script_into(Shell.fish, out)
+            return
+        }
+        if lower == "powershell" || lower == "pwsh" {
+            write_powershell_completion(out, this.root.name)
+            return
+        }
+        throw .invalid_value("'" + shell + "' is not a shell this can complete; try bash, zsh, fish or powershell", this.root.path())
+    }
+
+    /// Adds a `completion` command, which prints the script for the shell it is given.
+    ///
+    /// ```valk
+    /// app.add_completion_command()
+    /// // mytool completion bash >> ~/.bashrc
+    /// ```
+    + fn add_completion_command(name: String ("completion")) SELF {
+        let app = this
+        let command = Command.new(name, "Print the script that completes this program in your shell")
+        command.description = "Add it to your shell to complete commands, options and their values:\n"
+            + "\n"
+            + "  " + this.root.name + " " + name + " bash > /etc/bash_completion.d/" + this.root.name + "\n"
+            + "  " + this.root.name + " " + name + " zsh  > ~/.zfunc/_" + this.root.name + "\n"
+            + "  " + this.root.name + " " + name + " fish > ~/.config/fish/completions/" + this.root.name + ".fish\n"
+            + "  " + this.root.name + " " + name + " powershell | Out-String | Invoke-Expression"
+        command.add_argument(Argument {
+            name: "shell"
+            help: "bash, zsh, fish or powershell"
+            required: true
+            choices: .{ "bash", "zsh", "fish", "powershell" }
+            complete_mode: CompleteMode.no_files
+        })
+        command.on_run(fn(ctx: Context) i32 !Error {
+            app.completion_script_for_into(ctx.arg("shell"), app.out) !>
+            return 0
+        })
+        this.root.command(command)
+        return this
+    }
+}
+
+fn write_bash_completion(out: io.Writer, program: String, safe: String) {
+    let quoted = shell_quote_posix(program)
+    out.write("_" + safe + "_complete() {\n") _
+    out.write("    local typed=(\"${COMP_WORDS[@]:0:COMP_CWORD+1}\")\n") _
+    out.write("    local mode=\"\"\n") _
+    out.write("    local line\n") _
+    out.write("    COMPREPLY=()\n") _
+    out.write("    while IFS= read -r line; do\n") _
+    out.write("        if [[ -z \"$mode\" ]]; then\n") _
+    out.write("            mode=\"$line\"\n") _
+    out.write("            continue\n") _
+    out.write("        fi\n") _
+    out.write("        COMPREPLY+=(\"${line%%$'\\t'*}\")\n") _
+    out.write("    done < <(" + quoted + " __complete_desc \"${typed[@]}\" 2>/dev/null)\n") _
+    out.write("    if [[ \"$mode\" == \"directories\" ]]; then\n") _
+    out.write("        while IFS= read -r line; do\n") _
+    out.write("            COMPREPLY+=(\"$line\")\n") _
+    out.write("        done < <(compgen -d -- \"${COMP_WORDS[COMP_CWORD]}\")\n") _
+    out.write("    elif [[ \"$mode\" == \"no_files\" ]] && (( ${#COMPREPLY[@]} == 0 )); then\n") _
+    out.write("        type compopt >/dev/null 2>&1 && compopt +o default\n") _
+    out.write("    fi\n") _
+    out.write("}\n\n") _
+    out.write("complete -o default -F _" + safe + "_complete " + quoted + "\n") _
+}
+
+fn write_zsh_completion(out: io.Writer, program: String, safe: String) {
+    let quoted = shell_quote_posix(program)
+    let header_name = sanitize_compdef_header(program)
+    out.write("#compdef " + header_name + "\n\n") _
+    out.write("_" + safe + "_complete() {\n") _
+    out.write("    local -a raw described plain\n") _
+    out.write("    raw=(\"${(@f)$(" + quoted + " __complete_desc \"${(@)words[1,CURRENT]}\" 2>/dev/null)}\")\n") _
+    out.write("    local mode=\"${raw[1]}\"\n") _
+    out.write("    local line val desc\n") _
+    out.write("    for line in \"${raw[@]:1}\"; do\n") _
+    out.write("        [[ -z \"$line\" ]] && continue\n") _
+    out.write("        if [[ \"$line\" == *$'\\t'* ]]; then\n") _
+    out.write("            val=\"${line%%$'\\t'*}\"\n") _
+    out.write("            desc=\"${line#*$'\\t'}\"\n") _
+    out.write("            described+=(\"${val//:/\\\\:}:${desc}\")\n") _
+    out.write("        else\n") _
+    out.write("            plain+=(\"$line\")\n") _
+    out.write("        fi\n") _
+    out.write("    done\n") _
+    out.write("    if (( ${#described} > 0 )); then\n") _
+    out.write("        _describe -t candidates 'candidates' described\n") _
+    out.write("    fi\n") _
+    out.write("    if (( ${#plain} > 0 )); then\n") _
+    out.write("        compadd -- \"${plain[@]}\"\n") _
+    out.write("    fi\n") _
+    out.write("    if (( ${#described} == 0 && ${#plain} == 0 )); then\n") _
+    out.write("        if [[ \"$mode\" == \"directories\" ]]; then\n") _
+    out.write("            _directories\n") _
+    out.write("        elif [[ \"$mode\" != \"no_files\" ]]; then\n") _
+    out.write("            _files\n") _
+    out.write("        fi\n") _
+    out.write("    fi\n") _
+    out.write("}\n\n") _
+    out.write("compdef _" + safe + "_complete " + quoted + "\n") _
+}
+
+fn write_fish_completion(out: io.Writer, program: String, safe: String) {
+    let quoted = shell_quote_fish(program)
+    out.write("function __" + safe + "_complete\n") _
+    out.write("    set -l tokens (commandline -opc)\n") _
+    out.write("    set -l current (commandline -ct)\n") _
+    out.write("    set -l lines (" + quoted + " __complete_desc $tokens $current 2>/dev/null)\n") _
+    out.write("    if test (count $lines) -eq 0\n") _
+    out.write("        __fish_complete_path \"$current\"\n") _
+    out.write("        return\n") _
+    out.write("    end\n") _
+    out.write("    set -l mode $lines[1]\n") _
+    out.write("    if test (count $lines) -gt 1\n") _
+    out.write("        printf '\x25s\\n' $lines[2..-1]\n") _
+    out.write("    else if test \"$mode\" = \"directories\"\n") _
+    out.write("        __fish_complete_directories \"$current\"\n") _
+    out.write("    else if test \"$mode\" != \"no_files\"\n") _
+    out.write("        __fish_complete_path \"$current\"\n") _
+    out.write("    end\n") _
+    out.write("end\n\n") _
+    out.write("complete -c " + quoted + " -f -a '(__" + safe + "_complete)'\n") _
+}
+
+fn write_powershell_completion(out: io.Writer, program: String) {
+    let quoted = shell_quote_powershell(program)
+    out.write("Register-ArgumentCompleter -Native -CommandName " + quoted + " -ScriptBlock {\n") _
+    out.write("    param($wordToComplete, $commandAst, $cursorPosition)\n") _
+    out.write("    $tokens = @()\n") _
+    out.write("    foreach ($el in $commandAst.CommandElements) {\n") _
+    out.write("        $tokens += $el.Extent.Text\n") _
+    out.write("    }\n") _
+    out.write("    if ([string]::IsNullOrEmpty($wordToComplete)) {\n") _
+    out.write("        $tokens += \"\"\n") _
+    out.write("    }\n") _
+    out.write("    $lines = & " + quoted + " __complete_desc @tokens 2>$null\n") _
+    out.write("    if ($null -eq $lines -or $lines.Count -le 1) { return }\n") _
+    out.write("    foreach ($line in $lines[1..($lines.Count - 1)]) {\n") _
+    out.write("        if ([string]::IsNullOrEmpty($line)) { continue }\n") _
+    out.write("        $parts = $line -split \"`t\", 2\n") _
+    out.write("        $val = $parts[0]\n") _
+    out.write("        $desc = if ($parts.Count -gt 1 -and $parts[1].Length -gt 0) { $parts[1] } else { $val }\n") _
+    out.write("        [System.Management.Automation.CompletionResult]::new($val, $val, 'ParameterValue', $desc)\n") _
+    out.write("    }\n") _
+    out.write("}\n") _
+}
+
+// Sanitizes any program name into a valid shell function identifier `[A-Za-z0-9_]+`.
+fn shell_identifier(name: String) String {
+    if name.length == 0 : return "app"
+    let out = ByteBuffer.new(name.length)
+    let i: uint = 0
+    while i < name.length {
+        let b = name[i]
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+        out.write_byte(ok ? b : '_')
+        i++
+    }
+    return out.to_string()
+}
+
+// True when `text` is a safe unquoted shell bareword (non-empty, not starting with `-`, only `[A-Za-z0-9_.-]`).
+fn is_safe_shell_word(text: String) bool {
+    if text.length == 0 || text[0] == '-' : return false
+    let i: uint = 0
+    while i < text.length {
+        let b = text[i]
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '-'
+        if !ok : return false
+        i++
+    }
+    return true
+}
+
+// Quotes `text` for POSIX sh / bash / zsh using single quotes when needed so no `$()`, backticks, or globs expand.
+fn shell_quote_posix(text: String) String {
+    if is_safe_shell_word(text) : return text
+    let out = ByteBuffer.new(text.length + 4)
+    out.write_byte('\'')
+    let i: uint = 0
+    while i < text.length {
+        let b = text[i]
+        if b == '\'' {
+            out.write("'\\''")
+        } else {
+            out.write_byte(b)
+        }
+        i++
+    }
+    out.write_byte('\'')
+    return out.to_string()
+}
+
+// Quotes `text` for fish shell using single quotes (escaping `\` and `'`).
+fn shell_quote_fish(text: String) String {
+    if is_safe_shell_word(text) : return text
+    let out = ByteBuffer.new(text.length + 4)
+    out.write_byte('\'')
+    let i: uint = 0
+    while i < text.length {
+        let b = text[i]
+        if b == '\'' || b == '\\' {
+            out.write_byte('\\')
+        }
+        out.write_byte(b)
+        i++
+    }
+    out.write_byte('\'')
+    return out.to_string()
+}
+
+// Quotes `text` for PowerShell using single quotes (escaping `'` as `''`).
+fn shell_quote_powershell(text: String) String {
+    let out = ByteBuffer.new(text.length + 4)
+    out.write_byte('\'')
+    let i: uint = 0
+    while i < text.length {
+        let b = text[i]
+        if b == '\'' {
+            out.write("''")
+        } else {
+            out.write_byte(b)
+        }
+        i++
+    }
+    out.write_byte('\'')
+    return out.to_string()
+}
+
+// Sanitizes a name for zsh's `#compdef` header line (never allowing newlines).
+fn sanitize_compdef_header(text: String) String {
+    if is_safe_shell_word(text) : return text
+    let clean = text.replace("\r", " ").replace("\n", " ")
+    return shell_quote_posix(clean)
+}

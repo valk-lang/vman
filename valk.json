@@ -1,6 +1,6 @@
 {
     "name": "vman",
-    "use": "0.11.1",
+    "use": "0.12.0",
     "define": {
         "VERSION": "0.3.5"
     },
@@ -14,8 +14,8 @@
         "cli": {
             "src": "github.com/0xlorenz/valk-cli",
             "version": "0.4.x",
-            "current": "0.4.1",
-            "current_hash": "80d2d264dd55a0caf8fcb5e07dd00cff798d826e"
+            "current": "0.4.3",
+            "current_hash": "dba9bad170483ad173bf9ac745ddfb26ca574fd9"
         },
         "openssl_win_x64": {
             "src": "github.com/valk-lang/openssl-win-x64",

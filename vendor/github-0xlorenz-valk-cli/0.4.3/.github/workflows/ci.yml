@@ -9,7 +9,7 @@ on:
     branches: [ main ]
 
 env:
-  VALK_VERSION: "0.10.0"
+  VALK_VERSION: "0.12.0"
 
 jobs:
   test:
@@ -31,8 +31,16 @@ jobs:
       - name: Install valk
         run: vman use "$VALK_VERSION"
 
+      - name: Run the linter
+        run: make lint
+
       - name: Run the tests
         run: make test
+
+      - name: Build and run the example
+        run: |
+          make example
+          rm -f ./example/greet
 
       - name: Check that the api docs match the source
         run: |

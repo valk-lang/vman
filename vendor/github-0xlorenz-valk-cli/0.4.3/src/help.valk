@@ -1,0 +1,278 @@
+use valk.core
+use valk.ansi
+use valk.io
+
+global default_stdout_colors: bool (ansi.supported() && !has_no_color() && stdout_is_terminal())
+
+/// Whether help and error text is written with colours. It follows the terminal by default: off
+/// when standard output is not a terminal, such as a pipe or a file, and when `NO_COLOR` is set.
+///
+/// For per-app control (including parallel tests), prefer setting `app.colors`.
++ global colors: bool (default_stdout_colors)
+
+fn has_no_color() bool {
+    let value = core.getenv("NO_COLOR") ! return false
+    return value.length > 0
+}
+
+#if OS == "win"
+extern fn _isatty(fd: i32) i32;
+#else
+extern fn isatty(fd: i32) i32;
+#end
+
+fn stdout_is_terminal() bool {
+    #if OS == "win"
+    return _isatty(1) != 0
+    #else
+    return isatty(1) != 0
+    #end
+}
+
+fn stderr_is_terminal() bool {
+    #if OS == "win"
+    return _isatty(2) != 0
+    #else
+    return isatty(2) != 0
+    #end
+}
+
+fn resolve_colors(override: ?bool, for_stderr: bool) bool {
+    if isset(override) : return override
+    if !for_stderr : return colors
+    if colors != default_stdout_colors : return colors
+    return ansi.supported() && !has_no_color() && stderr_is_terminal()
+}
+
+fn heading(text: String, use_colors: bool) String {
+    if !use_colors : return text
+    return text.ansi.yellow(true)
+}
+
+fn accent(text: String, use_colors: bool) String {
+    if !use_colors : return text
+    return text.ansi.cyan()
+}
+
+fn faint(text: String, use_colors: bool) String {
+    if !use_colors : return text
+    return text.ansi.white()
+}
+
+/// Returns the help text of a command: what it does, how it is used, and every command, option
+/// and argument it has.
++ fn help_text(command: Command, version: String ("")) String {
+    let out = ByteBuffer.new(512)
+    help_text_into(command, out, version)
+    return out.to_string()
+}
+
+/// Writes the help text of a command directly into `out` without allocating an intermediate full string.
+///
+/// - `use_colors`: overrides global `cli.colors` when non-null.
+/// - `max_width`: wraps long descriptions to fit within `max_width` columns when greater than 0.
++ fn help_text_into(command: Command, out: io.Writer, version: String (""), use_colors: ?bool (null), max_width: uint (0)) {
+    let col = resolve_colors(use_colors, false)
+
+    if command.summary.length > 0 {
+        out.write(command.summary) _
+        out.write("\n\n") _
+    }
+    out.write(heading("Usage:", col)) _
+    out.write("\n  ") _
+    command.usage_into(out)
+    out.write("\n") _
+
+    if command.description.length > 0 {
+        out.write("\n") _
+        out.write(command.description) _
+        out.write("\n") _
+    }
+
+    // Visible subcommands
+    let cmd_labels = Array[HelpLabel]{}
+    let cmd_width: uint = 0
+    each command.commands as sub {
+        if sub.hidden : continue
+        let name_text = command_label(sub)
+        if name_text.utf8.length > cmd_width : cmd_width = name_text.utf8.length
+        cmd_labels.append(HelpLabel { text: name_text, help: sub.summary })
+    }
+    write_labels(out, "Commands:", cmd_labels, cmd_width, col, max_width)
+
+    // Arguments
+    let arg_labels = Array[HelpLabel]{}
+    let arg_width: uint = 0
+    each command.arguments as argument {
+        let name_text = argument_label(argument)
+        if name_text.utf8.length > arg_width : arg_width = name_text.utf8.length
+        let extra = ""
+        if argument.choices.length > 0 : extra += "[" + argument.choices.join("|") + "] "
+        if argument.default.length > 0 : extra += "[default: " + argument.default + "] "
+        if argument.env.length > 0 : extra += "[" + argument.env + "] "
+        arg_labels.append(HelpLabel { text: name_text, help: argument.help, extra: extra.rtrim(" ") })
+    }
+    write_labels(out, "Arguments:", arg_labels, arg_width, col, max_width)
+
+    // Own and global options
+    let labels = option_labels(command, command.flags, command.options, true, version)
+    let global_labels = option_labels(command, command.inherited_flags(), command.inherited_options(), false, "")
+    let width: uint = 0
+    each labels as label {
+        if label.text.utf8.length > width : width = label.text.utf8.length
+    }
+    each global_labels as label {
+        if label.text.utf8.length > width : width = label.text.utf8.length
+    }
+    write_labels(out, "Options:", labels, width, col, max_width)
+    write_labels(out, "Global options:", global_labels, width, col, max_width)
+
+    if command.examples.length > 0 {
+        out.write("\n") _
+        out.write(heading("Examples:", col)) _
+        out.write("\n") _
+        each command.examples.split("\n") as line {
+            if line.length > 0 && !line.starts_with(" ") : out.write("  ") _
+            out.write(line) _
+            out.write("\n") _
+        }
+    }
+
+    if command.footer.length > 0 {
+        out.write("\n") _
+        out.write(command.footer) _
+        if !command.footer.ends_with("\n") : out.write("\n") _
+    }
+
+    if version.length > 0 && !isset(command.parent) {
+        out.write("\n") _
+        out.write(faint("Version " + version, col)) _
+        out.write("\n") _
+    }
+}
+
+class HelpLabel {
+    text: String
+    help: String ("")
+    extra: String ("")
+}
+
+fn command_label(sub: Command) String {
+    if sub.aliases.length == 0 : return sub.name
+    return sub.name + ", " + sub.aliases.join(", ")
+}
+
+fn argument_label(argument: Argument) String {
+    let name = argument.name
+    if argument.variadic : name += "..."
+    return argument.required ? "<" + name + ">" : "[" + name + "]"
+}
+
+fn write_spaces(out: io.Writer, count: uint) {
+    let i: uint = 0
+    while i < count {
+        out.write(" ") _
+        i++
+    }
+}
+
+fn write_labels(out: io.Writer, title: String, labels: Array[HelpLabel], width: uint, use_colors: bool, max_width: uint) {
+    if labels.length == 0 : return
+    out.write("\n") _
+    out.write(heading(title, use_colors)) _
+    out.write("\n") _
+    let indent = 2 + width + 2
+    let wrap_col: uint = 0
+    if max_width > 0 {
+        wrap_col = max_width > indent + 10 ? max_width - indent : 10
+    }
+
+    each labels as label {
+        out.write("  ") _
+        out.write(accent(pad(label.text, width), use_colors)) _
+        if label.help.length > 0 {
+            out.write("  ") _
+            write_wrapped_text(out, label.help, indent, wrap_col)
+            if label.extra.length > 0 {
+                out.write(" ") _
+                out.write(faint(label.extra, use_colors)) _
+            }
+        } else if label.extra.length > 0 {
+            out.write("  ") _
+            out.write(faint(label.extra, use_colors)) _
+        }
+        out.write("\n") _
+    }
+}
+
+fn write_wrapped_text(out: io.Writer, text: String, indent: uint, wrap_col: uint) {
+    let lines = text.split("\n")
+    each lines as line, line_idx {
+        if line_idx > 0 {
+            out.write("\n") _
+            write_spaces(out, indent)
+        }
+        if wrap_col == 0 || line.utf8.length <= wrap_col {
+            out.write(line) _
+            continue
+        }
+        // Word-wrap this paragraph line to `wrap_col` columns
+        let words = line.split(" ")
+        let col: uint = 0
+        each words as word {
+            if word.length == 0 : continue
+            let wlen = word.utf8.length
+            if col == 0 {
+                out.write(word) _
+                col = wlen
+            } else if col + 1 + wlen <= wrap_col {
+                out.write(" ") _
+                out.write(word) _
+                col += 1 + wlen
+            } else {
+                out.write("\n") _
+                write_spaces(out, indent)
+                out.write(word) _
+                col = wlen
+            }
+        }
+    }
+}
+
+// `-o, --output <file>` for every visible option and switch, with `--help` and `--version` at the end
+// of the command's own list
+fn option_labels(command: Command, flags: Array[Flag], options: Array[Option], own: bool, version: String) Array[HelpLabel] {
+    let labels = Array[HelpLabel]{}
+    each flags as flag {
+        if flag.hidden : continue
+        let long_part = flag.negatable ? "--[no-]" + flag.long : "--" + flag.long
+        let text = flag.short.length > 0 ? "-" + flag.short + ", " + long_part : "    " + long_part
+        let extra = flag.env.length > 0 ? "[" + flag.env + "]" : ""
+        labels.append(HelpLabel { text: text, help: flag.help, extra: extra })
+    }
+    each options as option {
+        if option.hidden : continue
+        let text = option.short.length > 0 ? "-" + option.short + ", --" + option.long : "    --" + option.long
+        text += " <" + option.placeholder + ">"
+        let extra = ""
+        if option.choices.length > 0 : extra += "[" + option.choices.join("|") + "] "
+        if option.default.length > 0 : extra += "[default: " + option.default + "] "
+        if option.env.length > 0 : extra += "[" + option.env + "] "
+        if option.required : extra += "[required] "
+        labels.append(HelpLabel { text: text, help: option.help, extra: extra.rtrim(" ") })
+    }
+    if !own : return labels
+    if !isset(command.find_flag("help")) && !isset(command.find_option("help")) {
+        let help = isset(command.find_short_flag("h")) || isset(command.find_short_option("h")) ? "    --help" : "-h, --help"
+        labels.append(HelpLabel { text: help, help: "Show this help" })
+    }
+    if !isset(command.parent) && version.length > 0 && !isset(command.find_flag("version")) && !isset(command.find_option("version")) {
+        labels.append(HelpLabel { text: "    --version", help: "Show the version" })
+    }
+    return labels
+}
+
+// Pads to a width in characters, so names that are not ASCII line up too
+fn pad(text: String, width: uint) String {
+    return text.pad_right(width + text.length - text.utf8.length)
+}
