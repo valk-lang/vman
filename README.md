@@ -1,67 +1,48 @@
+# vman
 
-# Valk package manager
+The official package manager and toolchain switcher for the Valk programming language.
 
-Used for installing Valk packages and managing compiler versions
+**[Valk Language](https://valk-lang.dev) · [Package Registry](https://vpkg.dev) · [Templates](templates/) · [Design Notes](DESIGN.md)**
 
 ## Install
 
 Linux / macOS:
-```bash
+
+```sh
 curl -sSL https://valk-lang.dev/vman.sh | bash
 ```
 
 Windows (PowerShell):
+
 ```powershell
 irm https://valk-lang.dev/vman.ps1 | iex
 ```
 
-To install `vman` together with the latest Valk compiler, use `https://valk-lang.dev/install.sh` (or `install.ps1` on Windows).
+To install `vman` together with the latest Valk compiler, use `https://valk-lang.dev/install.sh` (or `https://valk-lang.dev/install.ps1` on Windows).
 
-## Usage
+## Quick commands
 
-```
-vman -h
-```
+| Command | Description |
+| :--- | :--- |
+| `vman new <dir> [-t <tpl>]` | Create a new project from a template |
+| `vman init` | Create or update `valk.json` for this project |
+| `vman install [pkg] [mask]` | Install project dependencies, or add a package (`--frozen`, `--libs`, `--ignore-min`) |
+| `vman update` | Update dependencies to the newest versions allowed by their masks |
+| `vman remove <pkg>` | Remove a package from this project |
+| `vman search <query>` | Search packages on [vpkg.dev](https://vpkg.dev) (`--json` for scripts) |
+| `vman outdated` | Check which project dependencies have newer versions (`--json` for scripts) |
+| `vman versions <pkg>` | List tagged versions of a package and the Valk versions they require |
+| `vman use [version]` | Install a Valk compiler version and activate it |
+| `vman unuse <version>` | Remove an installed Valk compiler version |
+| `vman template [name] [dir]` | List built-in/custom templates or write starting code into a project |
+| `vman global [install\|remove\|update]` | Install, list, update, or remove user-wide CLI programs from packages |
+| `vman clean [target]` | Remove unused vendor packages, caches, and cloned repos (`vman clean all`) |
+| `vman self-update` | Update `vman` itself |
+| `vman fetch` | Save the list of released Valk versions |
+| `vman completion <shell>` | Print shell completion scripts (`bash`, `zsh`, `fish`) |
+| `vman version` | Show the installed `vman` version (`--version`) |
 
-```
-Valk package manager
-
-Usage:
-  vman <command>
-
-Installs packages for a project, and the valk versions to build it with.
-
-Commands:
-  install      Install the packages of this project, or add one
-  update       Update the packages to the newest versions they allow
-  remove       Remove a package from this project
-  search       Search packages on vpkg.dev
-  outdated     Check which project dependencies have newer versions
-  versions     List the versions of a package, and the valk versions they need
-  new          Create a new project from a template
-  init         Write a valk.json for this project
-  template     Write starting code into this project
-  global       Install the programs a package offers, for your user
-  use          Install a valk version and make it the one in use
-  unuse        Remove an installed valk version
-  self-update  Update vman itself
-  clean        Remove what is no longer needed
-  version      Show the version of vman
-  fetch        Save the list of released versions
-  completion   Print the script that completes this program in your shell
-
-Options:
-  -h, --help     Show this help
-      --version  Show the version
-```
-
-Every command explains itself with `vman <command> -h`, for example:
-
-```
-vman use -h
-vman init -h
-vman clean -h
-```
+Every command documents its own flags via `vman <command> -h` (for example `vman use -h`, `vman init -h`, `vman clean -h`), or run `vman -h` for full CLI help.
 
 ### Common workflows
 
@@ -75,59 +56,54 @@ vman outdated                          # check for newer in-mask and latest rele
 vman clean all                         # clean unused vendor packages, cache and cloned repos
 ```
 
-## Templates
+## Highlights
 
-A template is starting code for a project. `vman template` lists the ones that ship with
-vman:
+- **Compiler toolchain switching** — Install, switch, and remove Valk compiler versions per project with `vman use` and `vman unuse`.
+- **Version-aware dependency resolution** — Picks the highest compatible release for your project's Valk version (`require.valk.min`), supports semantic masks (`1.4.x`), `--frozen` CI installs, and opt-in binary libraries (`--libs`).
+- **Project scaffolding & custom templates** — Ships with `cli`, `hello`, `http-server`, and `package` templates, and supports user/team overrides in `~/.vman/templates/`.
+- **Global CLI programs** — Build and install user-wide command-line tools from any package declaring `"global": true` in `valk.json`.
+- **Registry search & shell completion** — Search [vpkg.dev](https://vpkg.dev), script CI checks with `--json`, and enable dynamic `bash`, `zsh`, and `fish` completions.
 
-```
-vman template
+## Reference
 
-# Templates
-  cli           A command line tool: options, arguments and shell completion
-  hello         A program that prints, to start a project from
-  http-server   An HTTP server with a router, JSON replies and a clean shutdown
-  package       A package to publish: source, tests, a Makefile and a readme
-```
+<details>
+<summary><strong>Templates & custom templates</strong></summary>
 
-`vman template {name}` writes one into the current project:
+A template is starting code for a project. Run `vman template` to list the templates that ship with `vman`:
 
-```
+| Template | Description |
+| :--- | :--- |
+| `cli` | A command line tool: options, arguments, and shell completion |
+| `hello` | A program that prints, to start a project from |
+| `http-server` | An HTTP server with a router, JSON replies, and a clean shutdown |
+| `package` | A package to publish: source, tests, a Makefile, and a readme |
+
+Write a template into a project with `vman template {name}`:
+
+```sh
 vman template cli my-tool
 cd my-tool
 valk build src -o my-tool
 ```
 
-A template starts a project, so it is written into an empty directory. Without a second
-argument that is the current one, or, when there is already work there, a new `./{template}`
-next to it:
+A template is written into an empty directory. Without a second argument, that is the current directory—or, when there is already work there, a new `./{template}` directory next to it:
 
-```
+```sh
 ~/code $ vman template hello
 # This directory is not empty, writing into ./hello
 # Created directory: hello
 # Wrote: hello/src/main.valk
 ```
 
-The directory given as the second argument (`vman template hello apps/greeter`) is created
-when it is not there yet. Either way that directory is the project: its `valk.json` is the
-one the template writes to and the one packages are installed into.
+A directory passed as the second argument (`vman template hello apps/greeter`) is created if it does not exist yet. Either way, that directory is the project whose `valk.json` is updated and where packages are installed.
 
-A directory that holds work is never written into: the command says so and stops.
-`valk.json`, `vendor` and hidden entries such as `.git` do not count, so `vman init`,
-`vman use` and `git init` can come first. `--force` writes here anyway.
+Non-empty directories are never overwritten: `vman` stops unless `--force` is passed. `valk.json`, `vendor`, and hidden entries such as `.git` do not count, so `vman init`, `vman use`, and `git init` can run first. Any packages a template needs are installed automatically, and `{name}` in template files becomes the directory name without a leading `valk-` prefix.
 
-A template that needs a package installs it, and `{name}` in the code becomes the name of
-the directory, without the `valk-` prefix a package repository usually carries.
+#### Custom templates
 
-### Templates of your own
+The four built-in templates ship inside the `vman` binary (source in [`templates/`](templates/)). Your own templates live in `~/.vman/templates/`, one directory per template, and appear with a `*` next to their name. Giving a custom template the same name as a built-in one overrides it.
 
-The four above ship inside the vman binary. Your own live in `~/.vman/templates/`, one
-directory per template, and they are listed with a `*` next to them. A template there with
-the name of a built-in one replaces it, so a project can be started the way your team
-starts projects rather than the way vman does.
-
-A directory is all it takes: the files to write, optionally a `template.json` beside them:
+Each template directory contains the files to write plus an optional `template.json` (which is never copied into generated projects):
 
 ```json
 {
@@ -139,41 +115,31 @@ A directory is all it takes: the files to write, optionally a `template.json` be
 }
 ```
 
-`config` is added to the project's `valk.json` (existing keys are left alone) and every
-package under `dependencies` is installed. `template.json` itself is never written into a
-project.
+`config` is merged into the project's `valk.json` (leaving existing keys intact) and every entry under `dependencies` is installed. To customize a built-in template, export it first:
 
-To start from a built-in one, copy it out and edit it:
-
-```
+```sh
 vman template package --export
 ```
 
-That writes `~/.vman/templates/package/`, after which `vman template package` uses your
-copy. `self-update` unpacks over `~/.vman` but never writes `templates/`, so what you put
-there survives an update.
+This writes `~/.vman/templates/package/`, after which `vman template package` uses your copy. `vman self-update` never touches `~/.vman/templates/`, so custom templates survive updates.
 
-The built-in templates live in `templates/` in this repository, in exactly the same
-layout.
+</details>
 
-## Programs
+<details>
+<summary><strong>Global programs</strong></summary>
 
-A package declares what it makes with `make` in its `valk.json`, and a build marked
-`"global": true` can be installed for your user rather than for a project:
+A package declares its build targets under `make` in `valk.json`. Any target marked `"global": true` can be installed for your user rather than for a single project:
 
-```
+```sh
 vman global install github.com/user/valk-tool
-vman global                 # what is installed, and the commands it gave you
+vman global                 # list installed packages and the commands they provide
 vman global remove tool
-vman global update          # every one of them again, at the newest version it allows
+vman global update          # rebuild every global package at the newest version allowed
 ```
 
-Each package is installed in a small project of its own under `~/.vman/global`, built with
-the valk version in use, and its programs are linked into `~/.local/bin` (on Windows a shim
-goes next to `valk`, which the installer already put on PATH). `vman global remove` takes
-the links away with it.
+Each package is installed in its own small project under `~/.vman/global`, compiled with the active Valk version, and linked into `~/.local/bin` (on Windows, a shim is placed next to `valk`, which the installer already adds to `PATH`). `vman global remove` cleans up the links as well.
 
-The name of the build is the command you type:
+The target key becomes the command name:
 
 ```json
 {
@@ -185,15 +151,14 @@ The name of the build is the command you type:
 }
 ```
 
-`dir` is what gets compiled and `args` is passed to the compiler as it is. A target without
-`global`, and a target written as a line to run, is for the project itself, so a package
-that marks nothing cannot be installed this way. A name that is a path rather than a plain
-command is skipped.
+`dir` is the directory compiled and `args` is passed directly to the compiler. Targets without `"global": true` (and shell-command targets) remain project-local, and target names containing paths rather than plain command names are skipped.
 
-## Compiler version requirements
+</details>
 
-A package declares the lowest valk version it supports in its `valk.json`. A
-package without a `require` block supports every version.
+<details>
+<summary><strong>Compiler version requirements & binary libraries</strong></summary>
+
+A package can declare the lowest Valk version it supports in `valk.json` (packages without a `require` block support all versions):
 
 ```json
 {
@@ -206,48 +171,28 @@ package without a `require` block supports every version.
 }
 ```
 
-`vman install {pkg}` reads this from every tagged version and installs the
-highest one matching the version mask that supports the valk version of the
-project: its `use`, or the version in use when it has none. `vman versions {pkg}`
-lists every tagged version with its requirement.
+`vman install {pkg}` inspects every tagged version and installs the highest version matching the mask that supports the project's Valk version (its `use` field, or the active compiler version if unset). Use `vman versions {pkg}` to inspect every tagged version and its requirement.
 
-Without a mask (`vman install {pkg} 1.x.x`), the newest version is installed and
-`valk.json` saves it with its last number open: `1.4.x` for 1.4.0, `0.2.x` for
-0.2.3, so later updates only take patch releases.
-`vman update` moves to the newest version within that mask; install the package
-again to move past it.
+Without an explicit mask (`vman install {pkg} 1.x.x`), the newest compatible version is installed and saved in `valk.json` with an open patch digit (`1.4.x` for `1.4.0`, `0.2.x` for `0.2.3`) so `vman update` stays within patch releases. Re-run `vman install` to move past the mask.
 
-A package that needs a newer valk is an error: `vman install` and `vman update`
-stop when no version of it fits, or when an installed dependency does not.
-`--ignore-min` goes ahead with a warning instead:
+`vman install` and `vman update` fail when no compatible version exists or an installed dependency requires a newer compiler. Pass `--ignore-min` to continue with a warning instead:
 
-```
+```sh
 vman install github.com/user/repo --ignore-min
 ```
 
-A package that ships compiled libraries (a `libs/<target>` directory) is only
-linked when its entry in `valk.json` says `"libs": true`, so you know a
-dependency brings binaries. `--libs` writes it:
+Packages that ship precompiled binaries (a `libs/<target>` directory) are only linked when their `valk.json` entry sets `"libs": true`. Pass `--libs` to opt in:
 
-```
+```sh
 vman install github.com/valk-lang/openssl-win-x64 --libs
 ```
 
-`vman use {version}` switches in any case, and warns when the project's
-dependencies need a newer valk. `vman install` and `vman update` also warn when the
-valk in use is older than the project's `use` version, because a build would use that
-older one; `vman use` in the project switches to the right one.
+`vman use {version}` switches regardless and warns if project dependencies require a newer compiler. `vman install` and `vman update` also warn when the active compiler is older than the project's `use` version; running `vman use` in the project directory switches to the right version. The compiler itself warns rather than blocking, and displays the requirement alongside any build failure.
 
-The compiler only warns: a build with an older valk than a package asks for still
-runs, and shows the requirement next to the error when it fails.
+</details>
 
-## Testing
-
-```sh
-make test
-```
-
-## Tab completion
+<details>
+<summary><strong>Shell tab completion</strong></summary>
 
 ```sh
 vman completion bash > /etc/bash_completion.d/vman
@@ -255,12 +200,30 @@ vman completion zsh  > ~/.zfunc/_vman
 vman completion fish > ~/.config/fish/completions/vman.fish
 ```
 
-`vman use <tab>` then offers the valk versions that are installed, `vman remove <tab>` the
-packages this project uses, and `vman clean <tab>` what can be cleaned.
+Once installed, `vman use <tab>` completes installed Valk versions, `vman remove <tab>` completes dependencies in the current project, and `vman clean <tab>` completes cleanable targets.
 
-## Building it
+</details>
 
-vman reads its command line with [valk-cli](https://github.com/0xlorenz/valk-cli), which lives in
-`vendor/` in this repository so that vman builds without a package manager to install it. To
-move to a newer valk-cli, run `vman install github.com/0xlorenz/valk-cli` and commit what lands
-in `vendor/`.
+<details>
+<summary><strong>Development, testing & building</strong></summary>
+
+```sh
+make vman       # Build the vman binary
+make test       # Build and run the test suite
+make lint       # Lint source and tests with --deny-warnings
+make dist-all   # Build release archives for Linux, macOS, and Windows
+```
+
+`vman` parses its CLI using [valk-cli](https://github.com/0xlorenz/valk-cli), vendored directly in `vendor/` so `vman` can bootstrap without a package manager. To upgrade `valk-cli`, run:
+
+```sh
+vman install github.com/0xlorenz/valk-cli
+```
+
+and commit the updated files in `vendor/`.
+
+</details>
+
+## License
+
+[MIT](LICENSE).
