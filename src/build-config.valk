@@ -5,10 +5,12 @@ use valk.json
 //
 //   "make": {
 //       "hello": { "dir": "src", "global": true },
+//       "extra": { "dir": "extra", "global": true, "auto": false },
 //       "test": "valk build ./tests --test --run"
 //   }
 //
-// `vman global install` builds the targets marked `global` and links them into
+// `vman global install` builds the targets marked `global` (unless `auto` is `false`, in
+// which case they are installed via `--select` or `--all`) and links them into
 // ~/.local/bin. A target that is a line to run is for the project itself, and so is a
 // build that is not marked.
 class Build {
@@ -17,6 +19,8 @@ class Build {
     args: String ("")
     // Whether `vman global install` offers this one as a program
     global: bool (false)
+    // Whether `vman global install` installs this one without `--select` or `--all`
+    auto: bool (true)
 }
 
 fn builds_of(dir: String) Array[Build] {
@@ -34,6 +38,7 @@ fn builds_of(dir: String) Array[Build] {
             dir: build_dir
             args: value.get("args").string
             global: value.get("global").bool_value() ! false
+            auto: value.get("auto").bool_value() ! true
         })
     }
     return result

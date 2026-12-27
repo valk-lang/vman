@@ -38,6 +38,24 @@ test "CLI: the command line is read into commands and arguments" {
         assert(parsed.flag("ignore-min"))
     }
 
+    // global install accepts --select/-s (repeatable) and --all/-a; global remove accepts --select; global update accepts optional package
+    let g_sel = app.parse(.{ "vman", "global", "install", "github.com/user/vutils", "--select", "vgrep,vfind", "-s", "vjq" }) ! { assert(false) return }
+    assert(g_sel.command.name == "install")
+    assert(g_sel.values("select").join("|") == "vgrep,vfind|vjq")
+    assert(!g_sel.flag("all"))
+
+    let g_all = app.parse(.{ "vman", "global", "install", "github.com/user/vutils", "--all" }) ! { assert(false) return }
+    assert(g_all.flag("all"))
+
+    let g_rm = app.parse(.{ "vman", "global", "remove", "vutils", "--select", "vgrep" }) ! { assert(false) return }
+    assert(g_rm.command.name == "remove")
+    assert(g_rm.arg("package") == "vutils")
+    assert(g_rm.values("select").join(",") == "vgrep")
+
+    let g_up = app.parse(.{ "vman", "global", "update", "vutils" }) ! { assert(false) return }
+    assert(g_up.command.name == "update")
+    assert(g_up.arg("package") == "vutils")
+
     // --frozen locks installs to valk.json pins
     let frozen = app.parse(.{ "vman", "install", "--frozen" }) ! { assert(false) return }
     assert(frozen.flag("frozen"))
@@ -328,6 +346,7 @@ test "Builds: what a package says it offers" {
 
     let config = "{ \"make\": {
         \"hello\": { \"dir\": \"src\", \"global\": true },
+        \"extra\": { \"dir\": \"extra\", \"global\": true, \"auto\": false },
         \"dev\": { \"dir\": \"src\", \"args\": \"--def DEV=1\" },
         \"a-line\": \"echo hello\",
         \"no-dir\": { \"args\": \"--static\" },
@@ -336,16 +355,34 @@ test "Builds: what a package says it offers" {
     fs.write(fs.add(dir, "valk.json"), config) ! { assert(false) return }
 
     let builds = vman.builds_of(dir)
-    // The two that name a directory; a line, a command and a target without one build nothing
-    assert(builds.length == 2)
+    // The three that name a directory; a line, a command and a target without one build nothing
+    assert(builds.length == 3)
     let hello = builds.get(0) ! { assert(false) return }
-    assert(hello.name == "hello" && hello.dir == "src" && hello.global)
+    assert(hello.name == "hello" && hello.dir == "src" && hello.global && hello.auto)
+    let extra = builds.get(1) ! { assert(false) return }
+    assert(extra.name == "extra" && extra.dir == "extra" && extra.global && !extra.auto)
     // A build is for the project itself unless it says otherwise
-    let dev = builds.get(1) ! { assert(false) return }
-    assert(dev.args == "--def DEV=1" && !dev.global)
+    let dev = builds.get(2) ! { assert(false) return }
+    assert(dev.args == "--def DEV=1" && !dev.global && dev.auto)
     // Only the ones marked global are offered as programs to install
     let offered = vman.global_builds_of(dir)
-    assert(offered.length == 1 && (offered.get(0) ! { assert(false) return }).name == "hello")
+    assert(offered.length == 2)
+    let auto_only = vman.auto_builds_of(offered)
+    assert(auto_only.length == 1 && (auto_only.get(0) ! { assert(false) return }).name == "hello")
+    let opt_only = vman.optional_builds_of(offered)
+    assert(opt_only.length == 1 && (opt_only.get(0) ! { assert(false) return }).name == "extra")
+
+    // --select parsing handles comma-separated lists, repeated values, whitespace, and duplicates
+    let parsed_sel = vman.parse_select_names(.{ " extra , hello ", "extra", "", " , " })
+    assert(parsed_sel.join(",") == "extra,hello")
+
+    // Resolving selected builds includes auto: false global targets and reports unknown or non-global ones
+    let matched, missing = vman.resolve_selected_builds(offered, .{ "extra", "dev", "nope" })
+    assert(matched.length == 1 && (matched.get(0) ! { assert(false) return }).name == "extra")
+    assert(missing.join(",") == "dev,nope")
+
+    // Additive selection merges without duplicates
+    assert(vman.merge_program_names(.{ "vgrep", "vfind" }, .{ "vfind", "vjq" }).join(",") == "vgrep,vfind,vjq")
 
     // A package that says nothing offers nothing
     fs.write(fs.add(dir, "valk.json"), "{}") ! { assert(false) return }
@@ -414,10 +451,14 @@ synctest "Global: what an installed package is read back as" {
     assert(!isset(vman.installed_source(dir, "other")))
     assert(vman.installed_version(dir, "other") == "?")
 
-    // The programs that were linked are remembered, so removing takes them away again
+    // The programs that were linked are remembered, along with whether --select or --all was used
     assert(vman.remembered_programs(dir).length == 0)
-    vman.remember_programs(dir, .{ "tool", "toold" })
+    assert(!vman.remembered_selected(dir) && !vman.remembered_all(dir))
+    vman.remember_programs(dir, .{ "tool", "toold" }, true, false)
     assert(vman.remembered_programs(dir).join(",") == "tool,toold")
+    assert(vman.remembered_selected(dir) && !vman.remembered_all(dir))
+    vman.remember_programs(dir, .{ "tool", "toold" }, false, true)
+    assert(!vman.remembered_selected(dir) && vman.remembered_all(dir))
     // And the rest of the config survives being written again
     assert(vman.installed_version(dir, "tool") == "0.2.1")
 

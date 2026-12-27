@@ -1,8 +1,8 @@
 {
     "name": "vman",
-    "use": "0.12.0",
+    "use": "0.12.2",
     "define": {
-        "VERSION": "0.3.5"
+        "VERSION": "0.3.6"
     },
     "dependencies": {
         "example": {

@@ -132,9 +132,12 @@ A package declares its build targets under `make` in `valk.json`. Any target mar
 
 ```sh
 vman global install github.com/user/valk-tool
+vman global install github.com/user/vutils --select vgrep,vfind   # install specific programs
+vman global install github.com/user/vutils --all                  # install all global programs (including auto: false)
 vman global                 # list installed packages and the commands they provide
-vman global remove tool
-vman global update          # rebuild every global package at the newest version allowed
+vman global remove vutils --select vgrep                          # remove a single program
+vman global remove tool     # remove a package and all of its programs
+vman global update [pkg]    # rebuild every global package (or one) at the newest version allowed
 ```
 
 Each package is installed in its own small project under `~/.vman/global`, compiled with the active Valk version, and linked into `~/.local/bin` (on Windows, a shim is placed next to `valk`, which the installer already adds to `PATH`). `vman global remove` cleans up the links as well.
@@ -146,12 +149,13 @@ The target key becomes the command name:
     "name": "tool",
     "make": {
         "tool": { "dir": "src", "global": true, "args": "--static" },
+        "extra": { "dir": "extra", "global": true, "auto": false },
         "dev": { "dir": "src", "args": "--def \"DEV=1\"" }
     }
 }
 ```
 
-`dir` is the directory compiled and `args` is passed directly to the compiler. Targets without `"global": true` (and shell-command targets) remain project-local, and target names containing paths rather than plain command names are skipped.
+`dir` is the directory compiled and `args` is passed directly to the compiler. Set `"auto": false` on a global target to make it opt-in (only built when chosen with `--select` / `-s` or `--all` / `-a`). Running `vman global install <pkg> --select <name>` again adds to the package's installed programs, and `vman global update` rebuilds only the selected set. Targets without `"global": true` (and shell-command targets) remain project-local, and target names containing paths rather than plain command names are skipped.
 
 </details>
 

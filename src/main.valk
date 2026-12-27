@@ -136,7 +136,7 @@ fn build_app() cli.App {
 
     // Programs, installed for your user rather than for a project
     let global_command = cli.Command.new("global", "Install the programs a package offers, for your user")
-    global_command.description = "A package says what it offers with `exe` in its valk.json. Its programs are built and linked into ~/.local/bin. Without a command, what is installed is listed."
+    global_command.description = "A package offers programs under `make` in its valk.json with `\"global\": true` (and optional `\"auto\": false` for opt-in tools). Its programs are built and linked into ~/.local/bin. Without a command, what is installed is listed."
     global_command.on_run(fn(ctx: cli.Context) i32 !cli.Error {
         cmd_global_list()
         return 0
@@ -145,17 +145,20 @@ fn build_app() cli.App {
     let global_install = cli.Command.new("install", "Install a package and link its programs")
     global_install.argument("package", "A package such as github.com/user/repo", true)
     global_install.argument("version", "The versions to allow, such as 0.2.x", false)
+    global_install.option("select", "s", "Program(s) to install (repeatable or comma-separated)", "", "program", "", false, true)
+    global_install.flag("all", "a", "Install all global programs offered by the package, including those with auto: false")
     global_install.flag("ignore-min", "", "Install it even when it needs a newer valk than the one in use, with a warning")
     global_install.on_run(fn(ctx: cli.Context) i32 !cli.Error {
         ignore_min = ctx.flag("ignore-min")
-        cmd_global_install(ctx.arg("package"), ctx.has_arg("version") ? ctx.arg("version") : null)
+        cmd_global_install(ctx.arg("package"), ctx.has_arg("version") ? ctx.arg("version") : null, ctx.values("select"), ctx.flag("all"))
         return 0
     })
 
     let global_remove = cli.Command.new("remove", "Remove a package and the programs it linked")
     global_remove.argument("package", "The name it is installed under", true)
+    global_remove.option("select", "s", "Remove only the selected program(s) from this package (repeatable or comma-separated)", "", "program", "", false, true)
     global_remove.on_run(fn(ctx: cli.Context) i32 !cli.Error {
-        cmd_global_remove(ctx.arg("package"))
+        cmd_global_remove(ctx.arg("package"), ctx.values("select"))
         return 0
     })
     global_remove.complete_argument("package", fn(words: Array[String]) Array[String] {
@@ -163,11 +166,15 @@ fn build_app() cli.App {
     })
 
     let global_update = cli.Command.new("update", "Install every one of them again, at the newest version it allows")
+    global_update.argument("package", "A single installed global package to update; left out, updates all", false)
     global_update.flag("ignore-min", "", "Update to versions that need a newer valk than the one in use, with a warning")
     global_update.on_run(fn(ctx: cli.Context) i32 !cli.Error {
         ignore_min = ctx.flag("ignore-min")
-        cmd_global_update()
+        cmd_global_update(ctx.has_arg("package") ? ctx.arg("package") : null)
         return 0
+    })
+    global_update.complete_argument("package", fn(words: Array[String]) Array[String] {
+        return global_package_names()
     })
 
     let global_list = cli.Command.new("list", "List what is installed for your user")

@@ -5,18 +5,28 @@ use valk.core
 
 
 
-fn cmd_global_install(name: String, mask: ?String) {
+fn cmd_global_install(name: String, mask: ?String, raw_select: Array[String] (.{}), all: bool (false), updating: bool (false)) {
+    let selected = parse_select_names(raw_select)
+    if selected.length > 0 && all {
+        error("Cannot combine --select and --all", "Use either --select <program> or --all")
+    }
+
     let src = Source.new(name)
     let alias = global_alias(src)
     let dir = global_dir(true) + alias
 
     let valk = current_used_version() ?? error("No valk version in use. Run 'vman use latest' first")
 
+    let config_path = fs.add(dir, "valk.json")
+    let prev_config: ?String = fs.exists(config_path) ? (fs.read(config_path) ! null) : null
+    let prev_programs = isset(prev_config) ? remembered_programs(dir) : Array[String]{}
+    let prev_version = isset(prev_config) ? installed_version(dir, alias) : "?"
+
     // The package gets a project of its own, so installing it is the ordinary install
     if !fs.is_dir(dir) : fs.create_dir(dir) ! error("Failed to create directory: " + dir)
     let config: json.Value = json.new_object()
     config = config.set("use", json.new_string(valk.name))
-    fs.write(fs.add(dir, "valk.json"), config.encode(true)) ! error("Failed to write the config of: " + alias)
+    fs.write(config_path, config.encode(true)) ! error("Failed to write the config of: " + alias)
 
     let started_in = fs.cwd() ! "."
     fs.chdir(dir) ! error("Failed to enter directory: " + dir)
@@ -24,35 +34,136 @@ fn cmd_global_install(name: String, mask: ?String) {
     fs.chdir(started_in) ! error("Failed to return to directory: " + started_in)
 
     let installed = installed_package_dir(dir, alias) ?? error("Package '" + alias + "' was not installed")
-    let programs = global_builds_of(installed)
-    if programs.length == 0 {
-        fs.delete_all(dir) _
+    let new_version = installed_version(dir, alias)
+    let offered = global_builds_of(installed)
+    if offered.length == 0 {
+        restore_or_delete_global_dir(dir, config_path, prev_config)
         error("Package '" + alias + "' offers no programs. A package offers one with \"make\" in its valk.json: { \"name\": { \"dir\": \"src\", \"global\": true } }")
     }
 
-    let names = Array[String]{}
-    each programs as program {
+    let to_build = Array[Build]{}
+    let save_selected = false
+    let save_all = all
+
+    if all {
+        to_build = offered
+    } else if selected.length > 0 {
+        save_selected = true
+        let matched, missing = resolve_selected_builds(offered, selected)
+        if missing.length > 0 {
+            if !updating {
+                restore_or_delete_global_dir(dir, config_path, prev_config)
+                let avail = offered_program_names(offered).join(", ")
+                error("Program '" + missing.join("', '") + "' is not offered by '" + alias + "'", "Available programs: " + avail)
+            }
+            each missing as miss {
+                warn("Program '" + miss + "' is no longer offered by '" + alias + "', removing it")
+                unlink_program(dir, miss, link_dir())
+            }
+        }
+        if matched.length == 0 {
+            restore_or_delete_global_dir(dir, config_path, prev_config)
+            let avail = offered_program_names(offered).join(", ")
+            error("None of the selected programs are offered by '" + alias + "'", "Available programs: " + avail)
+        }
+        to_build = matched
+        // If adding a program to an already-installed package whose version changed,
+        // also rebuild previously installed programs so all linked binaries stay on the same version
+        if !updating && prev_programs.length > 0 && prev_version != new_version {
+            let prev_matched, prev_missing = resolve_selected_builds(offered, prev_programs)
+            each prev_missing as gone {
+                warn("Program '" + gone + "' is no longer offered by '" + alias + "', removing it")
+                unlink_program(dir, gone, link_dir())
+            }
+            each prev_matched as b {
+                if !contains_build(to_build, b.name) : to_build.append(b)
+            }
+        }
+    } else {
+        to_build = auto_builds_of(offered)
+        if to_build.length == 0 {
+            restore_or_delete_global_dir(dir, config_path, prev_config)
+            let avail = offered_program_names(offered)
+            let first = avail.get(0) ! "program"
+            let hint = "Available programs: " + avail.join(", ") + "\nInstall specific ones with: vman global install " + name + " --select " + first + "\nOr install all with:        vman global install " + name + " --all"
+            error("Package '" + alias + "' has no default programs to install automatically", hint)
+        }
+    }
+
+    let built_names = Array[String]{}
+    each to_build as program {
         build_program(dir, installed, program)
         link_program(dir, program.name, link_dir(true))
-        names.append(program.name)
+        built_names.append(program.name)
     }
-    remember_programs(dir, names)
+
+    let final_names = built_names
+    if save_selected && !updating {
+        // Additive: keep previously installed programs from this package that still exist
+        let kept = Array[String]{}
+        let offered_names = offered_program_names(offered)
+        each prev_programs as prev {
+            if offered_names.contains(prev) : kept.append(prev)
+        }
+        final_names = merge_program_names(kept, built_names)
+    } else if !save_selected {
+        // Default / --all installs replace the active set; unlink anything no longer included
+        each prev_programs as prev {
+            if !built_names.contains(prev) : unlink_program(dir, prev, link_dir())
+        }
+    }
+
+    remember_programs(dir, final_names, save_selected, save_all)
 
     println("")
-    if use_color() : println("# Installed: " + names.join(", ").ansi.green() + " (" + link_dir() + ")")
-    else : println("# Installed: " + names.join(", ") + " (" + link_dir() + ")")
+    if use_color() : println("# Installed: " + built_names.join(", ").ansi.green() + " (" + link_dir() + ")")
+    else : println("# Installed: " + built_names.join(", ") + " (" + link_dir() + ")")
+
+    if !all && selected.length == 0 {
+        let skipped = optional_builds_of(offered)
+        if skipped.length > 0 {
+            println("# Also available with --select: " + offered_program_names(skipped).join(", "))
+        }
+    }
     warn_if_not_on_path()
 }
 
-fn cmd_global_remove(name: String) {
+fn cmd_global_remove(name: String, raw_select: Array[String] (.{})) {
     let dir = global_dir() + name
     if !fs.is_dir(dir) : error("Package '" + name + "' is not installed globally")
 
-    each remembered_programs(dir) as program {
-        let link = link_path(program, link_dir())
-        if !fs.exists(link) : continue
-        fs.delete_file(link) ! warn("Failed to remove: " + link)
-        println("# Removed: " + link)
+    let selected = parse_select_names(raw_select)
+    let installed = remembered_programs(dir)
+
+    if selected.length > 0 {
+        let missing = Array[String]{}
+        each selected as want {
+            if !installed.contains(want) : missing.append(want)
+        }
+        if missing.length > 0 {
+            let hint = installed.length > 0 ? ("Installed programs for '" + name + "': " + installed.join(", ")) : "No programs are recorded for '" + name + "'"
+            error("Program '" + missing.join("', '") + "' is not installed for '" + name + "'", hint)
+        }
+
+        each selected as program {
+            unlink_program(dir, program, link_dir())
+        }
+
+        let remaining = Array[String]{}
+        each installed as program {
+            if !selected.contains(program) : remaining.append(program)
+        }
+        if remaining.length == 0 {
+            fs.delete_all(dir) ! error("Failed to remove: " + dir)
+            println("# Removed: " + name)
+            return
+        }
+        remember_programs(dir, remaining, true, false)
+        return
+    }
+
+    each installed as program {
+        unlink_program(dir, program, link_dir())
     }
     fs.delete_all(dir) ! error("Failed to remove: " + dir)
     println("# Removed: " + name)
@@ -78,9 +189,13 @@ fn cmd_global_list() {
     println("Their programs are in " + link_dir())
 }
 
-// Installs every globally installed package again, at the newest version it allows
-fn cmd_global_update() {
+// Installs every globally installed package again (or a single named one), at the newest version it allows
+fn cmd_global_update(pkg_name: ?String (null)) {
     let names = global_package_names()
+    if isset(pkg_name) {
+        if !names.contains(pkg_name) : error("Package '" + pkg_name + "' is not installed globally")
+        names = .{ pkg_name }
+    }
     if names.length == 0 {
         println("# No packages are installed globally")
         return
@@ -89,9 +204,99 @@ fn cmd_global_update() {
         let dir = fs.add(global_dir(), name)
         let source = installed_source(dir, name) ?? continue
         let mask = installed_mask(dir, name)
+        let was_all = remembered_all(dir)
+        let was_selected = remembered_selected(dir)
+        let prev = was_selected ? remembered_programs(dir) : Array[String]{}
         println("# Updating: " + name)
-        cmd_global_install(source, mask)
+        cmd_global_install(source, mask, prev, was_all, true)
     }
+}
+
+fn restore_or_delete_global_dir(dir: String, config_path: String, prev_config: ?String) {
+    if isset(prev_config) {
+        fs.write(config_path, prev_config) _
+    } else {
+        fs.delete_all(dir) _
+    }
+}
+
+fn unlink_program(dir: String, program: String, from: String) {
+    let link = link_path(program, from)
+    if fs.exists(link) {
+        fs.delete_file(link) ! warn("Failed to remove: " + link)
+        println("# Removed: " + link)
+    }
+    let bin = fs.add(fs.add(dir, "bin"), program_exe(program))
+    if fs.exists(bin) : fs.delete_file(bin) _
+}
+
+fn parse_select_names(raw: Array[String]) Array[String] {
+    let result = Array[String]{}
+    each raw as entry {
+        each entry.split(",") as part {
+            let name = part.trim()
+            if name.is_empty() : continue
+            if !result.contains(name) : result.append(name)
+        }
+    }
+    return result
+}
+
+fn offered_program_names(offered: Array[Build]) Array[String] {
+    let names = Array[String]{}
+    each offered as b : names.append(b.name)
+    return names
+}
+
+fn auto_builds_of(offered: Array[Build]) Array[Build] {
+    let result = Array[Build]{}
+    each offered as b {
+        if b.auto : result.append(b)
+    }
+    return result
+}
+
+fn optional_builds_of(offered: Array[Build]) Array[Build] {
+    let result = Array[Build]{}
+    each offered as b {
+        if !b.auto : result.append(b)
+    }
+    return result
+}
+
+fn resolve_selected_builds(offered: Array[Build], selected: Array[String]) (Array[Build], Array[String]) {
+    let matched = Array[Build]{}
+    let missing = Array[String]{}
+    each selected as want {
+        let found: ?Build = null
+        each offered as b {
+            if b.name == want {
+                found = b
+                break
+            }
+        }
+        if isset(found) : matched.append(found)
+        else : missing.append(want)
+    }
+    return (matched, missing)
+}
+
+fn contains_build(builds: Array[Build], name: String) bool {
+    each builds as b {
+        if b.name == name : return true
+    }
+    return false
+}
+
+fn merge_program_names(existing: Array[String], added: Array[String]) Array[String] {
+    let result = Array[String]{}
+    each existing as name {
+        if !result.contains(name) : result.append(name)
+    }
+    each added as name {
+        if !result.contains(name) : result.append(name)
+    }
+    return result
 }
 
 // The name the package is installed under, which is also the name to remove it by: the
@@ -233,14 +438,18 @@ fn compiler_path() String {
     #end
 }
 
-// The programs that were linked, kept so that removing the package removes them too
-fn remember_programs(dir: String, names: Array[String]) {
+// The programs that were linked, kept so that removing or updating the package knows what to manage
+fn remember_programs(dir: String, names: Array[String], selected: bool (false), all: bool (false)) {
     let path = fs.add(dir, "valk.json")
     let str = fs.read(path) ! return
     let config = json.decode(str) ! return
     let list = json.new_array()
     each names as name : list.append(json.new_string(name))
     config = config.set("programs", list)
+    if selected : config = config.set("selected", json.new_bool(true))
+    else : config = config.remove("selected")
+    if all : config = config.set("all", json.new_bool(true))
+    else : config = config.remove("all")
     fs.write(path, config.encode(true)) ! warn("Failed to write: " + path)
 }
 
@@ -251,6 +460,20 @@ fn remembered_programs(dir: String) Array[String] {
     let config = json.decode(str) ! return result
     each config.get("programs").array as value : result.append(value.string)
     return result
+}
+
+fn remembered_selected(dir: String) bool {
+    let path = fs.add(dir, "valk.json")
+    let str = fs.read(path) ! return false
+    let config = json.decode(str) ! return false
+    return config.get("selected").bool_value() ! false
+}
+
+fn remembered_all(dir: String) bool {
+    let path = fs.add(dir, "valk.json")
+    let str = fs.read(path) ! return false
+    let config = json.decode(str) ! return false
+    return config.get("all").bool_value() ! false
 }
 
 fn warn_if_not_on_path() {
