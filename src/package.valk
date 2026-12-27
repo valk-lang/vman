@@ -127,6 +127,7 @@ class Package {
             fs.delete_all(stage_dir) _
             error("Failed to finalize package directory: " + dest_dir)
         }
+        vpkg_report_download(this.name)
     }
     fn config() json.Value {
         let conf = this.conf

@@ -1,5 +1,7 @@
 use vman
+use valk.core
 use valk.fs
+use valk.http
 use valk.json
 
 @ignore_access
@@ -112,4 +114,56 @@ synctest "Vpkg: credentials file save, read, and delete" {
     assert(vman.vpkg_clear_key_file(cred))
     assert(!isset(vman.vpkg_read_key_from_file(cred)))
     assert(!vman.vpkg_clear_key_file(cred))
+}
+
+synctest "Vpkg: download reporting honors DO_NOT_TRACK / VMAN_NO_TELEMETRY and sends anonymous POST" {
+    let prev_dnt = core.getenv("DO_NOT_TRACK") ! ""
+    let prev_nt = core.getenv("VMAN_NO_TELEMETRY") ! ""
+    let prev_url = core.getenv("VPKG_API_URL") ! ""
+    defer {
+        core.setenv("DO_NOT_TRACK", prev_dnt) _
+        core.setenv("VMAN_NO_TELEMETRY", prev_nt) _
+        core.setenv("VPKG_API_URL", prev_url) _
+    }
+
+    core.setenv("DO_NOT_TRACK", "") _
+    core.setenv("VMAN_NO_TELEMETRY", "") _
+    assert(vman.vpkg_download_reporting_enabled())
+
+    core.setenv("DO_NOT_TRACK", "1") _
+    assert(!vman.vpkg_download_reporting_enabled())
+    core.setenv("DO_NOT_TRACK", "") _
+
+    core.setenv("VMAN_NO_TELEMETRY", "true") _
+    assert(!vman.vpkg_download_reporting_enabled())
+    core.setenv("VMAN_NO_TELEMETRY", "") _
+
+    let hits_box: Lock[DownloadHits] = .new(DownloadHits {}) ! { assert(false) return }
+    let server = http.Server.new("127.0.0.1", 19412, fn(req: http.Request)(http.Response) {
+        let has_auth = (req.header("authorization") ! "").bytes > 0
+        lock hits_box as h {
+            h.items.append(req.method + " " + req.path + (has_auth ? " AUTH" : " ANON"))
+        }
+        return http.Response.json("{\"recorded\":true}")
+    })
+    co fn() { server.start(1) ! panic("Could not start download ping test server") }()
+    defer server.shutdown()
+
+    core.setenv("VPKG_API_URL", "http://127.0.0.1:19412") _
+    vman.vpkg_report_download("github.com/0xlorenz/valk-mysql")
+    lock hits_box as h {
+        assert(h.items.length == 1)
+        assert((h.items.get(0) ! "") == "POST /api/v1/packages/github.com/0xlorenz/valk-mysql/downloads ANON")
+    }
+
+    // Opted out: sends nothing
+    core.setenv("DO_NOT_TRACK", "1") _
+    vman.vpkg_report_download("github.com/0xlorenz/valk-mysql")
+    lock hits_box as h {
+        assert(h.items.length == 1)
+    }
+}
+
+class DownloadHits {
+    items: Array[String] (.{})
 }

@@ -128,3 +128,29 @@ fn read_line_from_stdin() String {
     }
     return bb.to_string().trim()
 }
+
+fn is_env_truthy(name: String) bool {
+    let val = (core.getenv(name) ! "").trim().lower()
+    return val == "1" || val == "true" || val == "yes"
+}
+
+fn vpkg_download_reporting_enabled() bool {
+    if is_env_truthy("DO_NOT_TRACK") || is_env_truthy("VMAN_NO_TELEMETRY") : return false
+    return true
+}
+
+// Best-effort anonymous download counter ping to vpkg.dev.
+// Sends no auth token or user/machine identifiers; fails silently if offline or unlisted.
+fn vpkg_report_download(pkg_name: String) {
+    if !vpkg_download_reporting_enabled() : return
+    let repo = normalize_vpkg_repo(pkg_name) ! return
+    let headers = http.Headers.new()
+    headers.set("Accept", "application/json")
+    headers.set("User-Agent", "vman/" + VERSION)
+    let opts = http.Options {
+        headers: headers
+        timeout_ms: 1500
+    }
+    let url = vpkg_base_url() + "/api/v1/packages/" + repo + "/downloads"
+    http.request("POST", url, opts) _
+}
