@@ -29,7 +29,14 @@ To install `vman` together with the latest Valk compiler, use `https://valk-lang
 | `vman install [pkg] [mask]` | Install project dependencies, or add a package (`--frozen`, `--libs`, `--ignore-min`) |
 | `vman update` | Update dependencies to the newest versions allowed by their masks |
 | `vman remove <pkg>` | Remove a package from this project |
-| `vman search <query>` | Search packages on [vpkg.dev](https://vpkg.dev) (`--json` for scripts) |
+| `vman search <query>` | Search packages on [vpkg.dev](https://vpkg.dev) (`--tag`, `--vendor`, `--sort`, `--json`) |
+| `vman info <pkg>` | Show package metadata, versions, dependencies, and stats (`--valk`, `--json`) |
+| `vman login [api-key]` | Authenticate with a [vpkg.dev](https://vpkg.dev/account) API key (`~/.vman/credentials.json`) |
+| `vman logout` | Remove stored vpkg.dev credentials |
+| `vman whoami` | Show the authenticated vpkg.dev account and active API key scopes (`--json`) |
+| `vman publish [repo]` | Register a GitHub repository on vpkg.dev (auto-detects `git remote origin`) |
+| `vman refresh [repo]` | Re-index versions, metadata, and docs on vpkg.dev (`--async`, `--json`) |
+| `vman unpublish <repo> -y` | Delete a package you own from vpkg.dev |
 | `vman outdated` | Check which project dependencies have newer versions (`--json` for scripts) |
 | `vman versions <pkg>` | List tagged versions of a package and the Valk versions they require |
 | `vman use [version]` | Install a Valk compiler version and activate it |

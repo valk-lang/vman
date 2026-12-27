@@ -1,0 +1,306 @@
+use valk.http
+use valk.io
+use valk.json
+
+fn format_whoami(data: json.Value, color: bool) String {
+    let user = data.get("user")
+    let key = data.get("api_key")
+    let username = user.get("username").string
+    let vendor_key = user.get("vendor_key").string
+    let pkg_count = user.get("packages_count").int
+
+    let lines = Array[String]{}
+    lines.append("# Logged in to vpkg.dev as " + (color ? username.ansi.green() : username))
+    lines.append("  Packages:     %{pkg_count}")
+    if !vendor_key.is_empty() : lines.append("  Vendor key:   " + vendor_key)
+
+    let vendors = user.get("vendors").array
+    if vendors.length > 0 {
+        let vnames = Array[String]{}
+        each vendors as v {
+            let p = v.get("platform").string
+            let vn = v.get("vendor").string
+            if !vn.is_empty() : vnames.append("%p/%vn")
+        }
+        if vnames.length > 0 : lines.append("  Vendors:      " + vnames.join(", "))
+    }
+
+    let key_name = key.get("name").string
+    let key_prefix = key.get("key_prefix").string
+    let scopes = Array[String]{}
+    each key.get("scopes").array as s {
+        if s.is_string : scopes.append(s.string)
+    }
+    if !key_name.is_empty() {
+        lines.append("  API key:      %key_name (%key_prefix…)")
+    }
+    if scopes.length > 0 {
+        lines.append("  Scopes:       " + scopes.join(", "))
+    }
+    let exp = key.get("expires_at")
+    if exp.is_string && !exp.string.is_empty() {
+        lines.append("  Expires:      " + exp.string)
+    }
+    return lines.join("\n") + "\n"
+}
+
+fn format_package_info(data: json.Value, compat_ver: ?json.Value, valk_filter: ?String, color: bool) String {
+    let repo = data.get("repo").string
+    let desc = data.get("description").string
+    let latest_val = data.get("latest_version")
+    let latest = latest_val.is_string ? latest_val.string : "-"
+    let min_val = data.get("valk_min")
+    let max_val = data.get("valk_max")
+    let license_val = data.get("license")
+    let homepage_val = data.get("homepage")
+    let install_cmd = data.get("install").string
+    let url = data.get("url").string
+    let stars = data.get("stars").int
+    let downloads = data.get("downloads").int
+    let views = data.get("views").int
+    let dep_count = data.get("dependents_count").int
+
+    let lines = Array[String]{}
+    lines.append((color ? repo.ansi.cyan() : repo) + " " + (color && latest != "-" ? latest.ansi.green() : latest))
+    if !desc.is_empty() : lines.append("  " + desc)
+    lines.append("")
+
+    if min_val.is_string || max_val.is_string {
+        let req_parts = Array[String]{}
+        if min_val.is_string : req_parts.append(">= " + min_val.string)
+        if max_val.is_string : req_parts.append("<= " + max_val.string)
+        let req_str = req_parts.join(", ")
+        lines.append("  Valk:         " + (color ? req_str.ansi.yellow() : req_str))
+    }
+    if isset(valk_filter) {
+        if isset(compat_ver) {
+            let cname = compat_ver.get("name").string
+            lines.append("  For valk %valk_filter: " + (color ? cname.ansi.green() : cname))
+        } else {
+            lines.append("  For valk %valk_filter: none compatible")
+        }
+    }
+    if license_val.is_string && !license_val.string.is_empty() : lines.append("  License:      " + license_val.string)
+    if homepage_val.is_string && !homepage_val.string.is_empty() : lines.append("  Homepage:     " + homepage_val.string)
+    if !url.is_empty() : lines.append("  URL:          " + url)
+    lines.append("  Stats:        %{stars} stars · %{downloads} downloads · %{views} views · %{dep_count} dependents")
+
+    let kws = Array[String]{}
+    each data.get("keywords").array as k {
+        if k.is_string : kws.append(k.string)
+    }
+    if kws.length > 0 : lines.append("  Keywords:     " + kws.join(", "))
+
+    if !install_cmd.is_empty() : lines.append("  Install:      " + install_cmd)
+
+    let deps = data.get("dependencies").array
+    if deps.length > 0 {
+        lines.append("")
+        lines.append("  Dependencies (%{deps.length}):")
+        each deps as d {
+            let drepo = d.get("repo").string
+            let dver = d.get("version").string
+            lines.append("    - " + drepo + (dver.is_empty() ? "" : " " + dver))
+        }
+    }
+
+    let versions = data.get("versions").array
+    if versions.length > 0 {
+        lines.append("")
+        lines.append("  Versions (%{versions.length}):")
+        let shown: uint = 0
+        each versions as v {
+            if shown >= 10 : break
+            let vname = v.get("name").string
+            let sc = v.get("short_commit").string
+            let is_latest = v.get("latest").bool
+            let err_val = v.get("error")
+            let vline = "    " + vname + (is_latest ? " (latest)" : "") + "  " + sc
+            if err_val.is_string && !err_val.string.is_empty() : vline += "  [" + err_val.string + "]"
+            lines.append(vline)
+            shown++
+        }
+    }
+
+    return lines.join("\n") + "\n"
+}
+
+fn handle_vpkg_api_error(resp: http.ClientResponse, fallback_msg: String) $exit {
+    let code, msg, err_obj = vpkg_parse_error(resp.body)
+    let display = !msg.is_empty() ? msg : "%fallback_msg (HTTP %{resp.status})"
+
+    if code == "vendor_verification_required" && isset(err_obj) {
+        let cmds = Array[String]{}
+        each err_obj.get("commands").array as c {
+            if c.is_string : cmds.append(c.string)
+        }
+        let hint: ?String = cmds.length > 0 ? ("Run: " + cmds.join(" && ") + " — then retry.") : null
+        error(display, hint)
+    }
+
+    if resp.status == 401 {
+        error(display, "Run 'vman login' with a valid API key from https://vpkg.dev/account")
+    }
+    if resp.status == 403 && code == "insufficient_scope" {
+        error(display, "Create a new API key with the required permission scope at https://vpkg.dev/account")
+    }
+    if resp.status == 409 {
+        error(display, "If you already published this package, run 'vman refresh' to update its versions")
+    }
+    error(display)
+}
+
+fn cmd_vpkg_login(key_arg: ?String) {
+    let raw_key = (key_arg ?? "").trim()
+    if raw_key.is_empty() {
+        if is_tty(0) {
+            io.stdout().write("Enter your vpkg.dev API key (create one at https://vpkg.dev/account): ") _
+        }
+        raw_key = read_line_from_stdin()
+    }
+    if raw_key.is_empty() : error("API key cannot be empty", "Create an API key at https://vpkg.dev/account and run 'vman login <api-key>'")
+
+    let resp = vpkg_api_request("GET", "/api/v1/me", null, raw_key) ! {
+        error("Failed to reach " + vpkg_base_url(), "Check your internet connection")
+    }
+    if resp.status != 200 : handle_vpkg_api_error(resp, "Authentication failed")
+
+    let data = json.decode(resp.body) ! error("Invalid JSON response from vpkg.dev")
+    vpkg_save_key_to_file(credentials_path(), raw_key)
+    print(format_whoami(data, use_color()))
+    println("# Credentials saved to " + credentials_path())
+}
+
+fn cmd_vpkg_logout() {
+    if vpkg_clear_key_file(credentials_path()) {
+        println("# Logged out from vpkg.dev (removed " + credentials_path() + ")")
+    } else {
+        println("# Not logged in (no credentials file found)")
+    }
+}
+
+fn cmd_vpkg_whoami(as_json: bool) {
+    let key = vpkg_require_api_key()
+    let resp = vpkg_api_request("GET", "/api/v1/me", null, key) ! {
+        error("Failed to reach " + vpkg_base_url(), "Check your internet connection")
+    }
+    if resp.status != 200 : handle_vpkg_api_error(resp, "Failed to query account")
+
+    let data = json.decode(resp.body) ! error("Invalid JSON response from vpkg.dev")
+    if as_json {
+        println(data.encode(true))
+        return
+    }
+    print(format_whoami(data, use_color()))
+}
+
+fn cmd_vpkg_info(pkg_arg: String, valk_ver: ?String, as_json: bool) {
+    let repo = normalize_vpkg_repo(pkg_arg) ! error("Invalid package name '%pkg_arg'", "Expected 'github.com/<vendor>/<repo>'")
+    let key = vpkg_load_api_key()
+
+    let resp = vpkg_api_request("GET", "/api/v1/packages/" + repo, null, key) ! {
+        error("Failed to reach " + vpkg_base_url(), "Check your internet connection")
+    }
+    if resp.status != 200 : handle_vpkg_api_error(resp, "Package not found")
+
+    let data = json.decode(resp.body) ! error("Invalid JSON response from vpkg.dev")
+
+    let compat_ver: ?json.Value = null
+    if isset(valk_ver) && !valk_ver.trim().is_empty() {
+        let vf = valk_ver.trim()
+        let vresp = vpkg_api_request("GET", "/api/v1/packages/" + repo + "/versions/latest?valk=" + url_encode_query(vf), null, key) ! null
+        if isset(vresp) && vresp.status == 200 {
+            let vdata = json.decode(vresp.body) ! null
+            if isset(vdata) : compat_ver = vdata
+        }
+    }
+
+    if as_json {
+        if isset(compat_ver) : data = data.set("compatible_version", compat_ver)
+        println(data.encode(true))
+        return
+    }
+
+    print(format_package_info(data, compat_ver, valk_ver, use_color()))
+}
+
+fn cmd_vpkg_publish(repo_arg: ?String, hide: bool, as_json: bool) {
+    let key = vpkg_require_api_key()
+    let repo = resolve_repo_arg(repo_arg)
+
+    let payload = json.new_object()
+    payload.set("repo", json.new_string("https://" + repo))
+    payload.set("hide", json.new_bool(hide))
+
+    let resp = vpkg_api_request("POST", "/api/v1/packages", json.from(payload).encode(), key) ! {
+        error("Failed to reach " + vpkg_base_url(), "Check your internet connection")
+    }
+    if resp.status != 201 && resp.status != 200 : handle_vpkg_api_error(resp, "Failed to publish package")
+
+    let data = json.decode(resp.body) ! error("Invalid JSON response from vpkg.dev")
+    if as_json {
+        println(data.encode(true))
+        return
+    }
+
+    let url = data.get("url").string
+    let latest_val = data.get("latest_version")
+    let latest = latest_val.is_string ? latest_val.string : "no tagged versions yet"
+    let webhook = data.get("webhook_url").string
+    if use_color() : println("# Published: " + repo.ansi.green() + " (" + latest + ")")
+    else : println("# Published: " + repo + " (" + latest + ")")
+    if !url.is_empty() : println("  URL:     " + url)
+    if !webhook.is_empty() : println("  Webhook: " + webhook)
+}
+
+fn cmd_vpkg_refresh(repo_arg: ?String, async_mode: bool, as_json: bool) {
+    let key = vpkg_require_api_key()
+    let repo = resolve_repo_arg(repo_arg)
+
+    let payload = json.new_object()
+    payload.set("sync", json.new_bool(!async_mode))
+
+    let resp = vpkg_api_request("POST", "/api/v1/packages/" + repo + "/refresh", json.from(payload).encode(), key) ! {
+        error("Failed to reach " + vpkg_base_url(), "Check your internet connection")
+    }
+    if resp.status != 200 && resp.status != 202 : handle_vpkg_api_error(resp, "Failed to refresh package")
+
+    let data = json.decode(resp.body) ! error("Invalid JSON response from vpkg.dev")
+    if as_json {
+        println(data.encode(true))
+        return
+    }
+
+    let status = data.get("status").string
+    if status == "queued" {
+        println("# Refresh queued for " + repo + " (versions will update shortly)")
+        return
+    }
+    let pkg = data.get("package")
+    let latest_val = pkg.get("latest_version")
+    let latest = latest_val.is_string ? latest_val.string : "no valid versions"
+    let count = pkg.get("versions").array.length
+    if use_color() : println("# Refreshed: " + repo.ansi.green() + " (latest: " + latest + ", %{count} versions)")
+    else : println("# Refreshed: " + repo + " (latest: " + latest + ", %{count} versions)")
+}
+
+fn cmd_vpkg_unpublish(repo_arg: String, confirmed: bool, as_json: bool) {
+    let key = vpkg_require_api_key()
+    let repo = normalize_vpkg_repo(repo_arg) ! error("Invalid GitHub repository '%repo_arg'", "Expected 'github.com/<vendor>/<repo>'")
+
+    if !confirmed {
+        error("Refusing to delete '%repo' without confirmation", "Pass --yes (-y) to confirm permanent removal from vpkg.dev")
+    }
+
+    let resp = vpkg_api_request("DELETE", "/api/v1/packages/" + repo, null, key) ! {
+        error("Failed to reach " + vpkg_base_url(), "Check your internet connection")
+    }
+    if resp.status != 200 : handle_vpkg_api_error(resp, "Failed to delete package")
+
+    let data = json.decode(resp.body) ! error("Invalid JSON response from vpkg.dev")
+    if as_json {
+        println(data.encode(true))
+        return
+    }
+    println("# Removed from vpkg.dev: " + repo)
+}

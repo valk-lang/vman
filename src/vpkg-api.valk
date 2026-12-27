@@ -1,0 +1,130 @@
+use valk.core
+use valk.fs
+use valk.http
+use valk.io
+use valk.json
+
+fn vpkg_base_url() String {
+    let custom = (core.getenv("VPKG_API_URL") ! "").trim().rtrim("/")
+    if !custom.is_empty() : return custom
+    return "https://vpkg.dev"
+}
+
+fn vpkg_read_key_from_file(path: String) ?String {
+    if !fs.exists(path) : return null
+    let raw = fs.read(path) ! return null
+    let data = json.decode(raw) ! return null
+    let key = data.get("api_key").string.trim()
+    if key.is_empty() : return null
+    return key
+}
+
+fn vpkg_save_key_to_file(path: String, api_key: String) {
+    let obj = json.new_object()
+    obj.set("api_key", json.new_string(api_key))
+    let content = json.from(obj).encode(true) + "\n"
+    fs.write_atomic(path, content, true, 0c600) ! error("Failed to save credentials to " + path)
+}
+
+fn vpkg_clear_key_file(path: String) bool {
+    if !fs.exists(path) : return false
+    fs.delete_all(path) ! error("Failed to remove credentials file: " + path)
+    return true
+}
+
+fn vpkg_load_api_key() ?String {
+    let env_key = (core.getenv("VPKG_API_KEY") ! "").trim()
+    if !env_key.is_empty() : return env_key
+    return vpkg_read_key_from_file(credentials_path())
+}
+
+fn vpkg_require_api_key() String {
+    let key = vpkg_load_api_key()
+    if isset(key) : return key
+    error("Not logged in to vpkg.dev", "Run 'vman login' or set the VPKG_API_KEY environment variable (create a key at https://vpkg.dev/account)")
+}
+
+fn vpkg_api_request(method: String, path: String, body: ?String (null), api_key: ?String (null)) http.ClientResponse !ApiError {
+    let headers = http.Headers.new()
+    headers.set("Accept", "application/json")
+    headers.set("User-Agent", "vman/" + VERSION)
+    if isset(api_key) && !api_key.is_empty() {
+        headers.set("Authorization", "Bearer " + api_key)
+    }
+    let req_body = ""
+    if isset(body) {
+        headers.set("Content-Type", "application/json")
+        req_body = body
+    }
+    let opts = http.Options {
+        headers: headers
+        body: req_body
+        timeout_ms: 30000
+    }
+    let url = vpkg_base_url() + path
+    return http.request(method, url, opts) ! throw .err
+}
+
+fn vpkg_parse_error(body: String) (String, String, ?json.Value) {
+    let parsed = json.decode(body) ! return ("", "", null)
+    let err = parsed.get("error")
+    if !err.is_object : return ("", "", null)
+    let code = err.get("code").string
+    let msg = err.get("message").string
+    return (code, msg, err)
+}
+
+// Normalizes a GitHub repository URL or package path (HTTPS, SSH, or github.com/vendor/name)
+// into "github.com/<vendor>/<name>".
+fn normalize_vpkg_repo(raw: String) String !ApiError {
+    let s = raw.trim()
+    if s.starts_with("git@github.com:") {
+        s = "github.com/" + s.range("git@github.com:".bytes, s.bytes - "git@github.com:".bytes)
+    } else if s.starts_with("ssh://git@github.com/") {
+        s = "github.com/" + s.range("ssh://git@github.com/".bytes, s.bytes - "ssh://git@github.com/".bytes)
+    } else {
+        s = s.ltrim("https://").ltrim("http://").ltrim("www.")
+    }
+    s = s.rtrim("/")
+    if s.ends_with(".git") : s = s.range(0, s.bytes - 4)
+    if !s.starts_with("github.com/") : throw .err
+    let parts = s.split("/")
+    if parts.length != 3 : throw .err
+    let vendor = (parts.get(1) ! throw .err).lower()
+    let name = (parts.get(2) ! throw .err).lower()
+    if !is_valid_source_component(vendor) || !is_valid_source_component(name) : throw .err
+    return "github.com/%vendor/%name"
+}
+
+fn detect_git_origin_repo() ?String {
+    let code, out = core.exec("git remote get-url origin")
+    if code != 0 : return null
+    let raw = out.trim()
+    if raw.is_empty() : return null
+    let normalized = normalize_vpkg_repo(raw) ! return null
+    return normalized
+}
+
+fn resolve_repo_arg(arg: ?String) String {
+    if isset(arg) && !arg.trim().is_empty() {
+        return normalize_vpkg_repo(arg) ! error("Invalid GitHub repository '%arg'", "Expected 'github.com/<vendor>/<repo>' or 'https://github.com/<vendor>/<repo>'")
+    }
+    let detected = detect_git_origin_repo()
+    if isset(detected) : return detected
+    error("Could not detect a GitHub repository from 'git remote origin'", "Pass the repository explicitly, e.g. 'github.com/user/repo'")
+}
+
+fn read_line_from_stdin() String {
+    let stdin = io.stdin()
+    let bb = ByteBuffer.new(128)
+    let buf: [u8 x 1] = { 0 }
+    while true {
+        let n = stdin.read(buf) ! break
+        if n == 0 : break
+        let ch = buf[0]
+        if ch == '\n' : break
+        if ch != '\r' : bb.write_byte(ch)
+        if bb.length >= 512 : break
+    }
+    return bb.to_string().trim()
+}

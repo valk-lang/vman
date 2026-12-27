@@ -82,3 +82,7 @@ fn cache_repo_dir() String {
 fn versions_json_path() String {
     return fs.add(vman_dir(), "versions.json")
 }
+
+fn credentials_path() String {
+    return fs.add(vman_dir(), "credentials.json")
+}

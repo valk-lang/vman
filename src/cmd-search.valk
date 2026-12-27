@@ -36,6 +36,20 @@ fn vpkg_search_url(query: String, limit: uint) String {
     return "https://vpkg.dev/api/search?q=%q&limit=%limit"
 }
 
+fn vpkg_v1_search_url(query: String, limit: uint, tag: String (""), vendor: String (""), sort: String ("")) String {
+    let params = Array[String]{}
+    let q = url_encode_query(query.trim())
+    if !q.is_empty() : params.append("q=" + q)
+    let t = url_encode_query(tag.trim().lower())
+    if !t.is_empty() : params.append("tag=" + t)
+    let v = url_encode_query(vendor.trim().lower())
+    if !v.is_empty() : params.append("vendor=" + v)
+    let s = url_encode_query(sort.trim().lower())
+    if !s.is_empty() : params.append("sort=" + s)
+    params.append("per_page=%limit")
+    return vpkg_base_url() + "/api/v1/packages?" + params.join("&")
+}
+
 fn parse_search_results(body: String) Array[SearchResult] !ApiError {
     let data = json.decode(body) ! throw .err
     let pkgs = data.get("packages").array
@@ -43,7 +57,8 @@ fn parse_search_results(body: String) Array[SearchResult] !ApiError {
     each pkgs as item {
         let repo = item.get("repo").string
         if repo.is_empty() : continue
-        let ver_val = item.get("version")
+        let ver_val = item.get("latest_version")
+        if ver_val.is_null : ver_val = item.get("version")
         let min_val = item.get("valk_min")
         res.append(SearchResult {
             repo: repo
@@ -102,14 +117,14 @@ fn format_search_results(query: String, results: Array[SearchResult], color: boo
     return lines.join("\n") + "\n"
 }
 
-fn cmd_package_search(query: String, limit: uint, as_json: bool) {
+fn cmd_package_search(query: String, limit: uint, as_json: bool, tag: String (""), vendor: String (""), sort: String ("")) {
     if limit < 1 : limit = 1
     if limit > 100 : limit = 100
 
-    let url = vpkg_search_url(query, limit)
+    let url = vpkg_v1_search_url(query, limit, tag, vendor, sort)
     let resp = http.request("GET", url) ! error("Failed to reach vpkg.dev", "Check your internet connection or browse https://vpkg.dev")
     if resp.status != 200 {
-        error("vpkg.dev returned HTTP status %{resp.status}", "Try again later or browse https://vpkg.dev")
+        handle_vpkg_api_error(resp, "vpkg.dev search failed")
     }
 
     if as_json {

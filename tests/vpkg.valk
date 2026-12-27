@@ -1,0 +1,115 @@
+use vman
+use valk.fs
+use valk.json
+
+@ignore_access
+
+test "Vpkg CLI: parses login, logout, whoami, info, publish, refresh, unpublish, and search filters" {
+    let app = vman.build_app()
+
+    let login = app.parse(.{ "vman", "login", "vpkg_testkey" }) ! { assert(false) return }
+    assert(login.command.name == "login")
+    assert(login.arg("api-key") == "vpkg_testkey")
+
+    let login_prompt = app.parse(.{ "vman", "login" }) ! { assert(false) return }
+    assert(!login_prompt.has_arg("api-key"))
+
+    let logout = app.parse(.{ "vman", "logout" }) ! { assert(false) return }
+    assert(logout.command.name == "logout")
+
+    let whoami = app.parse(.{ "vman", "whoami", "--json" }) ! { assert(false) return }
+    assert(whoami.command.name == "whoami")
+    assert(whoami.flag("json"))
+
+    let info = app.parse(.{ "vman", "info", "github.com/0xlorenz/valk-mysql", "--valk", "0.12.2", "--json" }) ! { assert(false) return }
+    assert(info.command.name == "info")
+    assert(info.arg("package") == "github.com/0xlorenz/valk-mysql")
+    assert(info.value("valk") == "0.12.2")
+    assert(info.flag("json"))
+
+    let pub = app.parse(.{ "vman", "publish", "https://github.com/0xlorenz/valk-mysql", "--hide" }) ! { assert(false) return }
+    assert(pub.command.name == "publish")
+    assert(pub.arg("repo") == "https://github.com/0xlorenz/valk-mysql")
+    assert(pub.flag("hide"))
+
+    let pub_auto = app.parse(.{ "vman", "publish" }) ! { assert(false) return }
+    assert(!pub_auto.has_arg("repo"))
+
+    let ref = app.parse(.{ "vman", "refresh", "--async", "--json" }) ! { assert(false) return }
+    assert(ref.command.name == "refresh")
+    assert(ref.flag("async"))
+    assert(ref.flag("json"))
+
+    let unpub = app.parse(.{ "vman", "unpublish", "github.com/0xlorenz/valk-mysql", "-y" }) ! { assert(false) return }
+    assert(unpub.command.name == "unpublish")
+    assert(unpub.arg("repo") == "github.com/0xlorenz/valk-mysql")
+    assert(unpub.flag("yes"))
+
+    let search = app.parse(.{ "vman", "search", "sql", "--tag", "database", "--vendor", "0xlorenz", "--sort", "popular" }) ! { assert(false) return }
+    assert(search.value("tag") == "database")
+    assert(search.value("vendor") == "0xlorenz")
+    assert(search.value("sort") == "popular")
+}
+
+test "Vpkg: normalizes GitHub repo URLs from HTTPS, SSH, and short forms" {
+    assert((vman.normalize_vpkg_repo("github.com/0xLorenz/valk-mysql") ! "") == "github.com/0xlorenz/valk-mysql")
+    assert((vman.normalize_vpkg_repo("https://github.com/0xLorenz/valk-mysql.git") ! "") == "github.com/0xlorenz/valk-mysql")
+    assert((vman.normalize_vpkg_repo("git@github.com:0xLorenz/valk-mysql.git") ! "") == "github.com/0xlorenz/valk-mysql")
+    assert((vman.normalize_vpkg_repo("ssh://git@github.com/0xLorenz/valk-mysql.git") ! "") == "github.com/0xlorenz/valk-mysql")
+
+    let bad = false
+    vman.normalize_vpkg_repo("https://gitlab.com/user/repo") ! { bad = true }
+    assert(bad)
+}
+
+test "Vpkg: builds v1 search URLs and parses v1 package payloads" {
+    let u = vman.vpkg_v1_search_url("sql", 10, "Database", "0xLorenz", "popular")
+    assert(u.ends_with("/api/v1/packages?q=sql&tag=database&vendor=0xlorenz&sort=popular&per_page=10"))
+
+    let v1_body = "{\"packages\":[{\"repo\":\"github.com/0xlorenz/valk-mysql\",\"vendor\":\"0xlorenz\",\"name\":\"valk-mysql\",\"description\":\"MySQL driver\",\"latest_version\":\"0.10.3\",\"valk_min\":\"0.12.0\",\"url\":\"https://vpkg.dev/pkg/github.com/0xlorenz/valk-mysql\"}]}"
+    let res = vman.parse_search_results(v1_body) ! { assert(false) return }
+    assert(res.length == 1)
+    let first = res.get(0) ! { assert(false) return }
+    assert((first.version ?? "") == "0.10.3")
+    assert((first.valk_min ?? "") == "0.12.0")
+}
+
+test "Vpkg: parses API error envelopes and formats whoami and package info" {
+    let err_body = "{\"error\":{\"code\":\"vendor_verification_required\",\"message\":\"Push tag first\",\"commands\":[\"git tag abc\",\"git push --tags\"]}}"
+    let code, msg, err_obj = vman.vpkg_parse_error(err_body)
+    assert(code == "vendor_verification_required")
+    assert(msg == "Push tag first")
+    assert(isset(err_obj))
+
+    let whoami_json = json.decode("{\"user\":{\"username\":\"0xlorenz\",\"vendor_key\":\"vk123\",\"packages_count\":5,\"vendors\":[{\"platform\":\"github.com\",\"vendor\":\"0xlorenz\"}]},\"api_key\":{\"name\":\"CLI\",\"key_prefix\":\"vpkg_abcdef1\",\"scopes\":[\"packages:read\",\"packages:write\"],\"expires_at\":null}}") ! { assert(false) return }
+    let who = vman.format_whoami(whoami_json, false)
+    assert(who.contains("Logged in to vpkg.dev as 0xlorenz"))
+    assert(who.contains("github.com/0xlorenz"))
+    assert(who.contains("CLI (vpkg_abcdef1…)"))
+    assert(who.contains("packages:read, packages:write"))
+
+    let pkg_json = json.decode("{\"repo\":\"github.com/0xlorenz/valk-mysql\",\"description\":\"MySQL driver\",\"latest_version\":\"0.10.3\",\"valk_min\":\"0.12.0\",\"valk_max\":null,\"license\":\"MIT\",\"homepage\":\"https://valk-lang.dev\",\"url\":\"https://vpkg.dev/pkg/github.com/0xlorenz/valk-mysql\",\"install\":\"vman install github.com/0xlorenz/valk-mysql 0.10.x\",\"stars\":12,\"downloads\":40,\"views\":100,\"dependents_count\":2,\"keywords\":[\"mysql\",\"sql\"],\"dependencies\":[{\"repo\":\"github.com/0xlorenz/valk-sql\",\"version\":\"0.5.x\"}],\"versions\":[{\"name\":\"0.10.3\",\"short_commit\":\"abcdef1\",\"latest\":true,\"error\":null}]}") ! { assert(false) return }
+    let compat_json = json.decode("{\"name\":\"0.10.3\"}") ! { assert(false) return }
+    let info = vman.format_package_info(pkg_json, compat_json, "0.12.2", false)
+    assert(info.contains("github.com/0xlorenz/valk-mysql 0.10.3"))
+    assert(info.contains("For valk 0.12.2: 0.10.3"))
+    assert(info.contains("License:      MIT"))
+    assert(info.contains("12 stars · 40 downloads · 100 views · 2 dependents"))
+    assert(info.contains("Keywords:     mysql, sql"))
+    assert(info.contains("github.com/0xlorenz/valk-sql 0.5.x"))
+}
+
+synctest "Vpkg: credentials file save, read, and delete" {
+    let debug_dir = fs.add((fs.cwd() ! "."), "debug")
+    if !fs.is_dir(debug_dir) : fs.create_dir(debug_dir) ! { assert(false) return }
+    let cred = fs.add(debug_dir, "test-credentials.json")
+    fs.delete_all(cred) _
+    defer fs.delete_all(cred) _
+
+    assert(!isset(vman.vpkg_read_key_from_file(cred)))
+    vman.vpkg_save_key_to_file(cred, "vpkg_secret123")
+    assert((vman.vpkg_read_key_from_file(cred) ?? "") == "vpkg_secret123")
+    assert(vman.vpkg_clear_key_file(cred))
+    assert(!isset(vman.vpkg_read_key_from_file(cred)))
+    assert(!vman.vpkg_clear_key_file(cred))
+}

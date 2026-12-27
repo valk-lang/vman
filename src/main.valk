@@ -65,9 +65,12 @@ fn build_app() cli.App {
     })
 
     let search = cli.Command.new("search", "Search packages on vpkg.dev")
-    search.description = "Searches the vpkg.dev package index by name, vendor or description. Leave out the query to list the latest packages."
-    search.argument("query", "Keywords to search for; left out, lists the latest packages", false)
+    search.description = "Searches the vpkg.dev package index by name, vendor, tag or description. Leave out the query to list packages."
+    search.argument("query", "Keywords to search for; left out, lists packages", false)
     search.option("limit", "n", "Maximum number of results to show (1-100)", "20")
+    search.option("tag", "t", "Filter by keyword/tag")
+    search.option("vendor", "v", "Filter by vendor")
+    search.option("sort", "s", "Sort order (latest, popular, downloads, stars, name, updated)")
     search.flag("json", "", "Print search results as JSON")
     search.on_run(fn(ctx: cli.Context) i32 !cli.Error {
         let query = ctx.has_arg("query") ? ctx.arg("query") : ""
@@ -75,7 +78,77 @@ fn build_app() cli.App {
         let limit = limit_str.to_uint() ! {
             error("Invalid --limit value: '%limit_str'", "Use a number between 1 and 100")
         }
-        cmd_package_search(query, limit, ctx.flag("json"))
+        let tag = ctx.has("tag") ? ctx.value("tag") : ""
+        let vendor = ctx.has("vendor") ? ctx.value("vendor") : ""
+        let sort = ctx.has("sort") ? ctx.value("sort") : ""
+        cmd_package_search(query, limit, ctx.flag("json"), tag, vendor, sort)
+        return 0
+    })
+
+    let info = cli.Command.new("info", "Show details for a package on vpkg.dev")
+    info.argument("package", "A package such as github.com/user/repo", true)
+    info.option("valk", "", "Also resolve the latest version compatible with this Valk version")
+    info.flag("json", "", "Print package details as JSON")
+    info.on_run(fn(ctx: cli.Context) i32 !cli.Error {
+        let valk_ver: ?String = ctx.has("valk") ? ctx.value("valk") : null
+        cmd_vpkg_info(ctx.arg("package"), valk_ver, ctx.flag("json"))
+        return 0
+    })
+    info.complete_argument("package", fn(words: Array[String]) Array[String] {
+        return project_package_names()
+    })
+
+    // vpkg.dev hub publishing & authentication
+    let login = cli.Command.new("login", "Authenticate vman with a vpkg.dev API key")
+    login.description = "Validates and stores a vpkg.dev API key in ~/.vman/credentials.json. Create a key at https://vpkg.dev/account."
+    login.argument("api-key", "API key (prompted interactively if omitted)", false)
+    login.on_run(fn(ctx: cli.Context) i32 !cli.Error {
+        let key: ?String = ctx.has_arg("api-key") ? ctx.arg("api-key") : null
+        cmd_vpkg_login(key)
+        return 0
+    })
+
+    let logout = cli.Command.new("logout", "Remove stored vpkg.dev credentials")
+    logout.on_run(fn(ctx: cli.Context) i32 !cli.Error {
+        cmd_vpkg_logout()
+        return 0
+    })
+
+    let whoami = cli.Command.new("whoami", "Show the authenticated vpkg.dev account")
+    whoami.flag("json", "", "Print account info as JSON")
+    whoami.on_run(fn(ctx: cli.Context) i32 !cli.Error {
+        cmd_vpkg_whoami(ctx.flag("json"))
+        return 0
+    })
+
+    let publish = cli.Command.new("publish", "Register a GitHub repository on vpkg.dev")
+    publish.description = "Registers a package on vpkg.dev using your API key. Leave out the repository to detect it from 'git remote origin'."
+    publish.argument("repo", "Repository URL or github.com/user/repo; defaults to git origin", false)
+    publish.flag("hide", "", "Publish the package hidden from search and homepage")
+    publish.flag("json", "", "Print response as JSON")
+    publish.on_run(fn(ctx: cli.Context) i32 !cli.Error {
+        let repo: ?String = ctx.has_arg("repo") ? ctx.arg("repo") : null
+        cmd_vpkg_publish(repo, ctx.flag("hide"), ctx.flag("json"))
+        return 0
+    })
+
+    let refresh = cli.Command.new("refresh", "Refresh a package's versions and docs on vpkg.dev")
+    refresh.description = "Asks vpkg.dev to re-index tags, metadata, and docs from GitHub. Leave out the repository to detect it from 'git remote origin'."
+    refresh.argument("repo", "Repository URL or github.com/user/repo; defaults to git origin", false)
+    refresh.flag("async", "", "Queue the refresh asynchronously instead of waiting for completion")
+    refresh.flag("json", "", "Print response as JSON")
+    refresh.on_run(fn(ctx: cli.Context) i32 !cli.Error {
+        let repo: ?String = ctx.has_arg("repo") ? ctx.arg("repo") : null
+        cmd_vpkg_refresh(repo, ctx.flag("async"), ctx.flag("json"))
+        return 0
+    })
+
+    let unpublish = cli.Command.new("unpublish", "Delete a package you own from vpkg.dev")
+    unpublish.argument("repo", "Repository URL or github.com/user/repo", true)
+    unpublish.flag("yes", "y", "Confirm permanent removal from vpkg.dev")
+    unpublish.flag("json", "", "Print response as JSON")
+    unpublish.on_run(fn(ctx: cli.Context) i32 !cli.Error {
+        cmd_vpkg_unpublish(ctx.arg("repo"), ctx.flag("yes"), ctx.flag("json"))
         return 0
     })
 
@@ -247,8 +320,15 @@ fn build_app() cli.App {
     app.root.command(update)
     app.root.command(remove)
     app.root.command(search)
+    app.root.command(info)
     app.root.command(outdated)
     app.root.command(versions)
+    app.root.command(login)
+    app.root.command(logout)
+    app.root.command(whoami)
+    app.root.command(publish)
+    app.root.command(refresh)
+    app.root.command(unpublish)
     app.root.command(new_cmd)
     app.root.command(init)
     app.root.command(template)
